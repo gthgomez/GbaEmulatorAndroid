@@ -50,6 +50,7 @@ object GbaRuntimeBridge {
         StateHashMismatch(6),
         WrongRom(100),
         IncompatibleSaveType(101),
+        WorkerFailed(102),
         ;
 
         companion object {

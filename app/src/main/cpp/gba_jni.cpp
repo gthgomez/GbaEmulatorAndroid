@@ -1,5 +1,7 @@
 #include "gba_engine_identity.h"
+#include <android/log.h>
 #include <jni.h>
+#include <pthread.h>
 
 #include "apu_audio_oboe.h"
 
@@ -12,11 +14,59 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
+#include <utility>
 #include <vector>
 
 namespace {
 
 constexpr jint kBridgeStatusInvalid = static_cast<jint>(gba::core::AndroidBridgeStatus::invalid_argument);
+constexpr jint kStateWorkerFailed = 102;
+
+// Legacy engine snapshots can use over 1 MiB of nested C++ stack space.
+// Run the codec on a bounded native stack while the calling I/O operation
+// retains ownership of the session. JNI objects stay on the calling thread.
+template <typename Work>
+bool run_state_codec(Work work) {
+  struct Request {
+    Work work;
+    bool completed = false;
+  };
+  Request request{std::move(work)};
+  const auto execute = [](void* raw) -> void* {
+    auto& task = *static_cast<Request*>(raw);
+    try {
+      task.work();
+      task.completed = true;
+    } catch (const std::exception& failure) {
+      __android_log_print(ANDROID_LOG_ERROR, "GbaSaveState", "%s", failure.what());
+    } catch (...) {
+      __android_log_write(ANDROID_LOG_ERROR, "GbaSaveState", "Unknown state codec error");
+    }
+    return nullptr;
+  };
+
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes) != 0) {
+    return false;
+  }
+  constexpr std::size_t kStateStackBytes = 4 * 1024 * 1024;
+  pthread_t worker;
+  int error = pthread_attr_setstacksize(&attributes, kStateStackBytes);
+  if (error == 0) {
+    error = pthread_create(&worker, &attributes, execute, &request);
+  }
+  pthread_attr_destroy(&attributes);
+  if (error != 0) {
+    __android_log_print(ANDROID_LOG_ERROR, "GbaSaveState", "Unable to start state worker: %d", error);
+    return false;
+  }
+  // Only this caller joins the worker, which owns references until it exits.
+  if (pthread_join(worker, nullptr) != 0) {
+    std::terminate();
+  }
+  return request.completed;
+}
 
 jint bridge_status_to_java(gba::core::AndroidBridgeStatus status) {
   return static_cast<jint>(status);
@@ -494,21 +544,18 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSaveState(JNIEnv* env, jclass
   if (handle == 0) {
     return nullptr;
   }
-  return vector_to_jbyte_array(env,
-                             gba::core::SaveStateCodec::encode(as_runtime(handle)->session()));
+  std::vector<std::uint8_t> bytes;
+  if (!run_state_codec([&] {
+        bytes = gba::core::SaveStateCodec::encode(as_runtime(handle)->session());
+      })) {
+    return nullptr;
+  }
+  return vector_to_jbyte_array(env, bytes);
 }
 
-extern "C" JNIEXPORT jint JNICALL
-Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadState(JNIEnv* env, jclass, jlong handle,
-                                                             jbyteArray state_bytes) {
-  if (handle == 0 || state_bytes == nullptr) {
-    return static_cast<jint>(gba::core::SaveStateDecodeStatus::too_small);
-  }
-  std::vector<std::uint8_t> bytes;
-  if (!jbyte_array_to_vector(env, state_bytes, bytes)) {
-    return static_cast<jint>(gba::core::SaveStateDecodeStatus::corrupt_payload);
-  }
-  auto& live = as_runtime(handle)->session();
+namespace {
+
+jint restore_checked_state(gba::core::CoreSession& live, const std::vector<std::uint8_t>& bytes) {
   const auto scratch = std::make_unique<gba::core::CoreSession>();
   const auto decoded = gba::core::SaveStateCodec::decode_into(*scratch, bytes);
   if (decoded.status != gba::core::SaveStateDecodeStatus::ok) {
@@ -525,6 +572,25 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadState(JNIEnv* env, jclass
   }
   live.load_state(scratch->save_state());
   return static_cast<jint>(decoded.status);
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadState(JNIEnv* env, jclass, jlong handle,
+                                                             jbyteArray state_bytes) {
+  if (handle == 0 || state_bytes == nullptr) {
+    return static_cast<jint>(gba::core::SaveStateDecodeStatus::too_small);
+  }
+  std::vector<std::uint8_t> bytes;
+  if (!jbyte_array_to_vector(env, state_bytes, bytes)) {
+    return static_cast<jint>(gba::core::SaveStateDecodeStatus::corrupt_payload);
+  }
+  jint result = kStateWorkerFailed;
+  if (!run_state_codec([&] { result = restore_checked_state(as_runtime(handle)->session(), bytes); })) {
+    return kStateWorkerFailed;
+  }
+  return result;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
