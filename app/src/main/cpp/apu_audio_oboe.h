@@ -28,7 +28,7 @@ class GbaApuAudioOutput {
 
   bool start(Owner owner, bool steady_music, float playback_rate);
   void stop(Owner owner);
-  void enqueue_interleaved_pcm16(Owner owner, const std::int16_t* samples,
+  bool enqueue_interleaved_pcm16(Owner owner, const std::int16_t* samples,
                                 std::size_t frame_count);
   [[nodiscard]] Metrics metrics(Owner owner) const;
   [[nodiscard]] bool stream_failed(Owner owner) const;

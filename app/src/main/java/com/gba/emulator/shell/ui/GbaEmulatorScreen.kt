@@ -53,6 +53,7 @@ import com.gba.emulator.shell.RomLoader
 import com.gba.emulator.shell.RomValidator
 import com.gba.emulator.shell.RomVideoSelfTest
 import com.gba.emulator.shell.RuntimeSelfTest
+import com.gba.emulator.shell.SaveRecoveryCatalog
 import com.gba.emulator.shell.SaveRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -235,6 +236,57 @@ fun GbaEmulatorScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmLegacyImport = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    var recoveryCopies by remember { mutableStateOf<List<SaveRecoveryCatalog.Copy>?>(null) }
+    var selectedRecovery by remember { mutableStateOf<Pair<String, SaveRecoveryCatalog.Copy>?>(null) }
+    val exportRecoveryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val recovery = selectedRecovery
+        selectedRecovery = null
+        if (uri != null && recovery != null) {
+            scope.launch {
+                running = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        SaveRepository.exportRecovery(context, uri, recovery.first, recovery.second)
+                    }.fold(
+                        onSuccess = { statusText = "Recovery copy exported" },
+                        onFailure = { error ->
+                            statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                        },
+                    )
+                } finally {
+                    running = false
+                }
+            }
+        }
+    }
+
+    recoveryCopies?.let { copies ->
+        AlertDialog(
+            onDismissRequest = { recoveryCopies = null },
+            title = { Text("Save recovery copies") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    copies.forEach { copy ->
+                        TextButton(onClick = {
+                            val rom = session.loadedRom ?: return@TextButton
+                            selectedRecovery = rom.sha256 to copy
+                            recoveryCopies = null
+                            val extension = if (copy.cartridge) "gbsv" else "gbss"
+                            exportRecoveryLauncher.launch("recovered-$extension.$extension")
+                        }) {
+                            Text("${copy.label} · ${copy.size} bytes")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { recoveryCopies = null }) { Text("Close") }
             },
         )
     }
@@ -664,6 +716,25 @@ fun GbaEmulatorScreen(
 
                     TextButton(enabled = romLoaded && !running, onClick = { confirmLegacyImport = true }) {
                         Text("Import legacy .sav")
+                    }
+
+                    TextButton(enabled = romLoaded && !running, onClick = {
+                        val rom = session.loadedRom ?: return@TextButton
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                SaveRepository.recoveryCopies(context, rom.sha256)
+                            }.fold(
+                                onSuccess = { copies ->
+                                    if (copies.isEmpty()) statusText = "No recovery copies for this ROM"
+                                    else recoveryCopies = copies
+                                },
+                                onFailure = { error ->
+                                    statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                                },
+                            )
+                        }
+                    }) {
+                        Text("Export recovery copy")
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))

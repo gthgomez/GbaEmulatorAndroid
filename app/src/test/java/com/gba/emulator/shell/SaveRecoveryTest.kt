@@ -10,6 +10,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 class SaveRecoveryTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -61,7 +63,8 @@ class SaveRecoveryTest {
 
     @Test
     fun unavailableRollbackPreservesOriginalInRecoveryDirectory() {
-        val root = temporary.root.toPath()
+        val romSha256 = "a".repeat(64)
+        val root = SaveRecoveryCatalog(temporary.root).directory(romSha256, "Cartridge", "provider")
         var bytes = original
         val failure = assertThrows(IOException::class.java) {
             writeRecoverableDocument(root, replacement, { bytes }) {
@@ -70,9 +73,11 @@ class SaveRecoveryTest {
             }
         }
         assertTrue(failure.message!!.contains("Provider rollback failed"))
-        val recovery = temporary.root.listFiles()!!.single()
-        assertArrayEquals(original, recovery.resolve("previous").readBytes())
-        assertArrayEquals(replacement, recovery.resolve("pending").readBytes())
+        val copies = SaveRecoveryCatalog(temporary.root).list(romSha256)
+        assertEquals(2, copies.size)
+        assertArrayEquals(original, Files.readAllBytes(copies.single { it.path.fileName.toString() == "previous" }.path))
+        assertArrayEquals(replacement, Files.readAllBytes(copies.single { it.path.fileName.toString() == "pending" }.path))
+        assertEquals(emptyList<SaveRecoveryCatalog.Copy>(), SaveRecoveryCatalog(temporary.root).list("b".repeat(64)))
     }
 
     @Test
@@ -122,5 +127,31 @@ class SaveRecoveryTest {
         assertArrayEquals(two, reopened.read(second))
         assertThrows(IOException::class.java) { reopened.write(first, two, expectedPrevious = two) }
         assertArrayEquals(one, reopened.read(first))
+    }
+
+    @Test
+    fun concurrentSessionsCannotBothReplaceTheSamePreviousGeneration() {
+        val identity = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
+        val previous = ByteArray(identity.sizeBytes)
+        CartridgeSaveStore(temporary.root).write(identity, previous, null)
+        val start = CountDownLatch(1)
+        val successes = AtomicInteger()
+        val conflicts = AtomicInteger()
+        val writers = (1..2).map { value ->
+            Thread {
+                val store = CartridgeSaveStore(temporary.root)
+                start.await()
+                try {
+                    store.write(identity, ByteArray(identity.sizeBytes) { value.toByte() }, previous)
+                    successes.incrementAndGet()
+                } catch (_: IOException) {
+                    conflicts.incrementAndGet()
+                }
+            }.apply { start() }
+        }
+        start.countDown()
+        writers.forEach(Thread::join)
+        assertEquals(1, successes.get())
+        assertEquals(1, conflicts.get())
     }
 }

@@ -29,8 +29,9 @@ internal object SaveRepository {
         require(data.isNotEmpty() && data.size <= kind.maxBytes) { "Invalid save export length" }
         require(romSha256.matches(Regex("[0-9a-f]{64}")))
         val resolver = context.contentResolver
-        val recovery = context.filesDir.toPath().resolve("save-recovery").resolve(romSha256)
-            .resolve(kind.name).resolve(sha256Hex(uri.toString().toByteArray(Charsets.UTF_8)))
+        val recovery = SaveRecoveryCatalog(context.filesDir).directory(
+            romSha256, kind.name, sha256Hex(uri.toString().toByteArray(Charsets.UTF_8)),
+        )
         synchronized(documentLock) {
             writeRecoverableDocument(
                 recovery,
@@ -45,6 +46,20 @@ internal object SaveRepository {
             )
         }
         Unit
+    }
+
+    fun recoveryCopies(context: Context, romSha256: String): Result<List<SaveRecoveryCatalog.Copy>> =
+        runCatching { SaveRecoveryCatalog(context.filesDir).list(romSha256) }
+
+    fun exportRecovery(
+        context: Context,
+        uri: Uri,
+        romSha256: String,
+        copy: SaveRecoveryCatalog.Copy,
+    ): Result<Unit> = runCatching {
+        val kind = if (copy.cartridge) Kind.Cartridge else Kind.State
+        val bytes = java.nio.file.Files.newInputStream(copy.path).use { it.readSaveBytes(kind.maxBytes) }
+        writeBytesWithBackup(context, uri, bytes, romSha256, kind).getOrThrow()
     }
 
     fun sha256Hex(bytes: ByteArray): String =

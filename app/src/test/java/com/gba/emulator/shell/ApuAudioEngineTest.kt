@@ -57,9 +57,10 @@ class ApuAudioEngineTest {
             lastPlaybackRate = null
         }
 
-        override fun enqueue(samples: ShortArray, size: Int) {
+        override fun enqueue(samples: ShortArray, size: Int): Boolean {
             enter()
             enqueueCalls.incrementAndGet()
+            return !failed
         }
 
         override fun availableFrames(): Int {
@@ -187,6 +188,7 @@ class ApuAudioEngineTest {
         driver.canStart = true
         assertTrue(engine.start())
         assertEquals(3, driver.startCalls.get())
+        assertEquals(2L, engine.framesWithoutStream)
         engine.enqueueBatch(ShortArray(4))
         assertEquals(1, driver.enqueueCalls.get())
     }

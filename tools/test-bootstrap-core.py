@@ -91,6 +91,17 @@ class CoreQualificationTest(unittest.TestCase):
         self.assertIn(f'GBA_ENGINE_LOCKED_REVISION "{self.original}"', text)
         self.assertIn('GBA_ENGINE_QUALIFICATION "development-dirty"', text)
 
+    def test_locked_snapshot_contains_the_git_objects_and_rejects_mutation(self):
+        output = self.root / "build" / "snapshot"
+        result = self.run_bootstrap("--build-identity", "--snapshot-dir", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        header = output / self.header.relative_to(self.core)
+        self.assertEqual(header.read_text(encoding="utf-8"), "second\n")
+        header.write_text("changed after configuration\n", encoding="utf-8")
+        rejected = self.run_bootstrap("--build-identity", "--snapshot-dir", str(output))
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("locked core build snapshot changed", rejected.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

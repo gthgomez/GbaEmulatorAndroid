@@ -23,11 +23,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -104,13 +107,44 @@ def verify_checkout(core_dir: Path, commit: str, marker_name: str) -> None:
         fail(f"core checkout at {core_dir} has {change}")
 
 
+def prepare_snapshot(core_dir: Path, commit: str, destination: Path) -> None:
+    """Compile the locked Git objects even if the source checkout changes mid-build."""
+    inputs = git("ls-tree", "--name-only", commit, "--", "src", "include", "cmake",
+                 cwd=core_dir).splitlines()
+    try:
+        archive = subprocess.check_output(
+            ["git", "archive", "--format=zip", commit, "--", *inputs], cwd=core_dir,
+        )
+        with zipfile.ZipFile(io.BytesIO(archive)) as entries:
+            files = [entry for entry in entries.infolist() if not entry.is_dir()]
+            if any(stat.S_ISLNK(entry.external_attr >> 16) for entry in files):
+                fail("the locked core snapshot contains a symbolic link")
+            if not destination.exists():
+                destination.mkdir(parents=True)
+                entries.extractall(destination)
+            actual = {
+                file.relative_to(destination).as_posix() for file in destination.rglob("*")
+                if file.is_file() or file.is_symlink()
+            }
+            if actual != {entry.filename for entry in files}:
+                fail(f"locked core build snapshot files changed at {destination}")
+            for entry in files:
+                file = destination / entry.filename
+                if file.is_symlink() or file.read_bytes() != entries.read(entry):
+                    fail(f"locked core build snapshot changed: {file}")
+    except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
+        fail(f"cannot prepare locked core build snapshot: {exc}")
+
+
 def build_identity(core_dir: Path, commit: str, marker_name: str,
-                   development: bool, header: Path | None) -> None:
+                   development: bool, header: Path | None, snapshot: Path | None) -> None:
     if development:
         actual = head_commit(core_dir)
         mode = "development-dirty" if source_change(core_dir, marker_name) else "development"
     else:
         verify_checkout(core_dir, commit, marker_name)
+        if snapshot:
+            prepare_snapshot(core_dir, commit, snapshot)
         actual = commit
         mode = "locked"
     if header:
@@ -153,6 +187,8 @@ def main() -> None:
                         help="identify a deliberately unqualified source checkout")
     parser.add_argument("--identity-header", type=Path,
                         help="write the identity to this native build directory")
+    parser.add_argument("--snapshot-dir", type=Path,
+                        help="prepare and verify a locked build-local core source snapshot")
     args = parser.parse_args()
 
     repository, commit, marker_name = load_lock(args.lock)
@@ -160,10 +196,13 @@ def main() -> None:
     if args.build_identity:
         if not (dest / "include" / "gba" / "core" / "android_core_bridge.hpp").is_file():
             fail(f"core bridge header not found at {dest}")
-        build_identity(dest, commit, marker_name, args.development, args.identity_header)
+        if args.development and args.snapshot_dir:
+            parser.error("--snapshot-dir requires a locked build")
+        build_identity(dest, commit, marker_name, args.development,
+                       args.identity_header, args.snapshot_dir)
         return
-    if args.development or args.identity_header:
-        parser.error("--development and --identity-header require --build-identity")
+    if args.development or args.identity_header or args.snapshot_dir:
+        parser.error("build identity options require --build-identity")
     if args.verify:
         if not dest.is_dir():
             fail(f"no core checkout at {dest}; run tools/bootstrap-core.py without --verify")

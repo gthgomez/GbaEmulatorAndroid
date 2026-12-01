@@ -345,25 +345,26 @@ Java_com_gba_emulator_shell_ApuAudioEngine_nativeStop(JNIEnv*, jobject, jlong ow
   GbaApuAudioOutput::instance().stop(owner);
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_gba_emulator_shell_ApuAudioEngine_nativeEnqueueBatch(JNIEnv* env, jobject, jlong owner,
                                                             jshortArray pcm_interleaved,
                                                             jint size) {
   if (pcm_interleaved == nullptr || size <= 0) {
-    return;
+    return JNI_FALSE;
   }
   const jsize length = std::min<jsize>(env->GetArrayLength(pcm_interleaved), size);
   if (length <= 0 || (length % 2) != 0) {
-    return;
+    return JNI_FALSE;
   }
   jshort* elements = env->GetShortArrayElements(pcm_interleaved, nullptr);
   if (elements == nullptr) {
-    return;
+    return JNI_FALSE;
   }
   const std::size_t frame_count = static_cast<std::size_t>(length / 2);
-  GbaApuAudioOutput::instance().enqueue_interleaved_pcm16(
+  const bool queued = GbaApuAudioOutput::instance().enqueue_interleaved_pcm16(
       owner, reinterpret_cast<const std::int16_t*>(elements), frame_count);
   env->ReleaseShortArrayElements(pcm_interleaved, elements, JNI_ABORT);
+  return queued ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL

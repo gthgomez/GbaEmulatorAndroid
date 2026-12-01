@@ -128,7 +128,7 @@ internal class GameplayLoop(
                         Log.i(LOG_TAG, "gameplay completed=$completed fresh=$fresh posted=${present.posted} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
                             "guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
-                            "discardedWallNanos=$discardedNanos audio=$sound")
+                            "discardedWallNanos=$discardedNanos audio=$sound unavailableAudioFrames=${audio.framesWithoutStream}")
                         if (completed % 300 == 0) {
                             withContext(Dispatchers.IO) { session.flushCartridgeSave() }.onFailure(reportSaveError)
                         }

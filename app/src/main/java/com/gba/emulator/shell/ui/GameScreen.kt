@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.gba.emulator.shell.ApuAudioEngine
 import com.gba.emulator.shell.AudioPlaybackMode
@@ -83,7 +85,6 @@ fun GameScreen(
     var debugOverlay by remember { mutableStateOf("") }
     var showDebugOverlay by remember { mutableStateOf(BuildConfig.DEBUG) }
     var running by remember { mutableStateOf(true) }
-    var pausedByLifecycle by remember { mutableStateOf(false) }
     var ignoreAbnormalStop by remember { mutableStateOf(false) }
     var restartGeneration by remember { mutableIntStateOf(0) }
     var buttonMask by remember { mutableIntStateOf(0) }
@@ -111,17 +112,12 @@ fun GameScreen(
     val activity = context.findActivity()
     val window = activity?.window
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    val pausedByLifecycle = !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
     DisposableEffect(lifecycleOwner, session) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
-                    buttonMask = 0
-                    pausedByLifecycle = true
-                }
-                Lifecycle.Event.ON_RESUME -> pausedByLifecycle = false
-                else -> Unit
-            }
+            if (event == Lifecycle.Event.ON_PAUSE) buttonMask = 0
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -206,28 +202,30 @@ fun GameScreen(
         }
     }
 
-    LaunchedEffect(session, running, pausedByLifecycle, ignoreAbnormalStop, restartGeneration, activeRoute) {
-        if (!running || pausedByLifecycle || !activeRoute) return@LaunchedEffect
-        val failure = withContext(emulation) {
-            GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
-                .run(
-                    romTitle, restartGeneration, ignoreAbnormalStop, { controls },
-                    reportSaveError = { failure ->
-                        Log.w(LOG_TAG, "Cartridge save could not be written", failure)
-                        scope.launch { overlayText = "Cartridge save could not be written. ${failure.message}" }
-                    },
-                ) { updates.trySend(it) }
-        } ?: return@LaunchedEffect
-        overlayText = if (failure.status != GbaRuntimeBridge.RuntimeStatus.Ok) {
-            String.format(runtimeErrorTemplate, failure.status.name)
-        } else {
-            String.format(
-                stopReasonTemplate, failure.stopReason.name, failure.executedSteps,
-                failure.unsupportedSteps, failure.finalPc.toUInt().toString(16),
-            )
+    LaunchedEffect(session, running, lifecycleOwner, ignoreAbnormalStop, restartGeneration, activeRoute) {
+        if (!running || !activeRoute) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val failure = withContext(emulation) {
+                GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
+                    .run(
+                        romTitle, restartGeneration, ignoreAbnormalStop, { controls },
+                        reportSaveError = { failure ->
+                            Log.w(LOG_TAG, "Cartridge save could not be written", failure)
+                            scope.launch { overlayText = "Cartridge save could not be written. ${failure.message}" }
+                        },
+                    ) { updates.trySend(it) }
+            } ?: return@repeatOnLifecycle
+            overlayText = if (failure.status != GbaRuntimeBridge.RuntimeStatus.Ok) {
+                String.format(runtimeErrorTemplate, failure.status.name)
+            } else {
+                String.format(
+                    stopReasonTemplate, failure.stopReason.name, failure.executedSteps,
+                    failure.unsupportedSteps, failure.finalPc.toUInt().toString(16),
+                )
+            }
+            Log.w(LOG_TAG, overlayText)
+            running = false
         }
-        Log.w(LOG_TAG, overlayText)
-        running = false
     }
 
     Column(

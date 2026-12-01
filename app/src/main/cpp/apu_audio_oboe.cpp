@@ -173,18 +173,19 @@ void GbaApuAudioOutput::stop_locked() {
   holder_.reset();
 }
 
-void GbaApuAudioOutput::enqueue_interleaved_pcm16(Owner owner, const std::int16_t* samples,
+bool GbaApuAudioOutput::enqueue_interleaved_pcm16(Owner owner, const std::int16_t* samples,
                                                   const std::size_t frame_count) {
   const std::lock_guard<std::mutex> lock(mutex_);
   if (!owns_stream(owner) || holder_->callback->failed.load(std::memory_order_acquire) ||
       frame_count == 0 || samples == nullptr) {
-    return;
+    return false;
   }
   const auto accepted = holder_->callback->ring.enqueue(samples, frame_count);
   if (accepted < frame_count) {
     ++holder_->overflow_events;
     holder_->dropped_frames += frame_count - accepted;
   }
+  return true;
 }
 
 GbaApuAudioOutput::Metrics GbaApuAudioOutput::metrics(Owner owner) const {

@@ -38,6 +38,12 @@ set(GBA_VERIFY_CORE
 )
 if(GBA_CORE_DEVELOPMENT)
     list(APPEND GBA_VERIFY_CORE --development)
+    set(GBA_BUILD_CORE_ROOT "${GBA_CORE_ROOT}")
+else()
+    file(READ "${GBA_CORE_LOCK}" lock_json)
+    string(JSON locked_revision GET "${lock_json}" core commit)
+    set(GBA_BUILD_CORE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/core-${locked_revision}")
+    list(APPEND GBA_VERIFY_CORE --snapshot-dir "${GBA_BUILD_CORE_ROOT}")
 endif()
 execute_process(COMMAND ${GBA_VERIFY_CORE} RESULT_VARIABLE result
     OUTPUT_VARIABLE identity ERROR_VARIABLE detail OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -56,9 +62,9 @@ add_custom_target(gba_verify_core
     VERBATIM
 )
 
-set(GBA_CORE_DIR "${GBA_CORE_ROOT}/src/core")
-set(GBA_INCLUDE_DIR "${GBA_CORE_ROOT}/include")
-set(GBA_CORE_MANIFEST "${GBA_CORE_ROOT}/cmake/GbaCoreSources.cmake")
+set(GBA_CORE_DIR "${GBA_BUILD_CORE_ROOT}/src/core")
+set(GBA_INCLUDE_DIR "${GBA_BUILD_CORE_ROOT}/include")
+set(GBA_CORE_MANIFEST "${GBA_BUILD_CORE_ROOT}/cmake/GbaCoreSources.cmake")
 if(EXISTS "${GBA_CORE_MANIFEST}")
     include("${GBA_CORE_MANIFEST}")
 else()

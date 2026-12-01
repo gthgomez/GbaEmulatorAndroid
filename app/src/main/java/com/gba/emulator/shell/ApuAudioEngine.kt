@@ -19,7 +19,7 @@ class ApuAudioEngine internal constructor(
         fun startStream(steadyMusic: Boolean, rate: Float): Boolean
         fun streamFailed(): Boolean = false
         fun stopStream()
-        fun enqueue(samples: ShortArray, size: Int)
+        fun enqueue(samples: ShortArray, size: Int): Boolean
         fun availableFrames(): Int
         fun playbackUnderruns(): Int
         fun metrics(): Metrics? = null
@@ -41,6 +41,7 @@ class ApuAudioEngine internal constructor(
     private val lock = Any()
     private val owner = nextOwner.incrementAndGet()
     private var running = false
+    private var unavailableFrames = 0L
 
     // Pass settings to native before start so the first callback uses them.
     private var steadyMusicEnabled = false
@@ -87,14 +88,16 @@ class ApuAudioEngine internal constructor(
 
     fun enqueueBatch(stereoPcm16Interleaved: ShortArray, size: Int = stereoPcm16Interleaved.size) {
         synchronized(lock) {
-            if (!running || stereoPcm16Interleaved.isEmpty() || size <= 0) {
+            if (stereoPcm16Interleaved.isEmpty() || size <= 0) {
                 return@synchronized
             }
             val expectedSize = if (size < stereoPcm16Interleaved.size) size else stereoPcm16Interleaved.size
             require(expectedSize % 2 == 0) {
                 "stereo PCM16 batch must have an even number of shorts"
             }
-            activeDriver().enqueue(stereoPcm16Interleaved, expectedSize)
+            if (!running || !activeDriver().enqueue(stereoPcm16Interleaved, expectedSize)) {
+                unavailableFrames += expectedSize / CHANNEL_COUNT
+            }
         }
     }
 
@@ -106,6 +109,9 @@ class ApuAudioEngine internal constructor(
 
     val playbackUnderruns: Int
         get() = synchronized(lock) { if (running) activeDriver().playbackUnderruns() else 0 }
+
+    val framesWithoutStream: Long
+        get() = synchronized(lock) { unavailableFrames }
 
     val metrics: Metrics?
         get() = synchronized(lock) { if (running) activeDriver().metrics() else null }
@@ -131,7 +137,7 @@ class ApuAudioEngine internal constructor(
     private external fun nativeStart(owner: Long, steadyMusic: Boolean, rate: Float): Boolean
     private external fun nativeStreamFailed(owner: Long): Boolean
     private external fun nativeStop(owner: Long)
-    private external fun nativeEnqueueBatch(owner: Long, stereoPcm16Interleaved: ShortArray, size: Int)
+    private external fun nativeEnqueueBatch(owner: Long, stereoPcm16Interleaved: ShortArray, size: Int): Boolean
     private external fun nativeAvailableFrames(owner: Long): Int
     private external fun nativeSetSteadyMusicEnabled(owner: Long, enabled: Boolean)
     private external fun nativeSetPlaybackRateMultiplier(owner: Long, multiplier: Float)

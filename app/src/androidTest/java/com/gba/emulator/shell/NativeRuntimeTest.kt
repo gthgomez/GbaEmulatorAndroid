@@ -64,6 +64,16 @@ class NativeRuntimeTest {
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(other))
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
+            val earlier = checkNotNull(reopened.encodeSaveState()).bytes
+            val newer = ByteArray(save.size) { 0x72.toByte() }
+            assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok,
+                reopened.importCartridgeSaveFile(newer, legacyRaw = true))
+            val newerBackup = checkNotNull(reopened.exportCartridgeSaveFile()).bytes
+            assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.Ok, reopened.loadSaveState(earlier))
+            reopened.notifyEmulationPaused().getOrThrow()
+            assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
+            val retained = SaveRecoveryCatalog(fixtureDir).list(first.sha256)
+            assertTrue(retained.any { Files.readAllBytes(it.path).contentEquals(newerBackup) })
         } finally {
             reopened.destroy()
             session.destroy()

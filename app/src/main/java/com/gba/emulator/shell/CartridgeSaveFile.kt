@@ -71,6 +71,7 @@ internal object CartridgeSaveFile {
 
 internal class CartridgeSaveStore(filesDir: File) {
     private val directory = filesDir.toPath().resolve("cartridge-saves")
+    private val recovery = SaveRecoveryCatalog(filesDir)
 
     private fun path(identity: CartridgeSaveIdentity) = directory.resolve("${identity.romSha256}.gbsv")
 
@@ -83,11 +84,20 @@ internal class CartridgeSaveStore(filesDir: File) {
         return CartridgeSaveFile.decode(identity, bytes)
     }
 
-    fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) {
+    fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) = synchronized(writeLock) {
         val previous = read(identity)
         if (previous != null && expectedPrevious?.contentEquals(previous) != true) {
             throw IOException("Cartridge save on disk changed after the game loaded")
         }
         writeAtomic(path(identity), CartridgeSaveFile.encode(identity, payload))
+    }
+
+    fun retainPrevious(identity: CartridgeSaveIdentity, payload: ByteArray) {
+        recovery.retainCartridge(identity, payload)
+    }
+
+    private companion object {
+        // Activities and their ViewModels can coexist in the same process.
+        val writeLock = Any()
     }
 }

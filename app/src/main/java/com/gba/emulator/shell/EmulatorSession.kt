@@ -170,6 +170,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             val previous = GbaRuntimeBridge.exportCartridgeSave(handle)
                 ?: throw IOException("Could not capture cartridge save before import")
             flushCartridgeSaveLocked()
+            cartridgeSaves?.retainPrevious(identity, previous)
             val result = GbaRuntimeBridge.importCartridgeSave(handle, payload)
             if (result == GbaRuntimeBridge.PersistenceStatus.Ok) {
                 try {
@@ -194,6 +195,15 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
                 return GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall
             }
             flushCartridgeSaveLocked()
+            val rom = lastLoadedRom
+            val store = cartridgeSaves
+            if (rom != null && store != null) {
+                saveIdentity(handle, rom)?.let { identity ->
+                    val previous = GbaRuntimeBridge.exportCartridgeSave(handle)
+                        ?: throw IOException("Could not capture cartridge save before restoring state")
+                    store.retainPrevious(identity, previous)
+                }
+            }
             return GbaRuntimeBridge.loadSaveState(handle, stateBytes)
         }
     }
