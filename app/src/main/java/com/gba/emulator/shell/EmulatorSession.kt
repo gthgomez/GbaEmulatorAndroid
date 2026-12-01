@@ -16,9 +16,13 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     private var persistedSave: ByteArray? = null
     private var lastLoadedRom: RomLoader.LoadedRom? = null
+    private var romWithSaveError: RomLoader.LoadedRom? = null
 
     val loadedRom: RomLoader.LoadedRom?
         get() = synchronized(lock) { lastLoadedRom }
+
+    internal val recoverableRomSha256: String?
+        get() = synchronized(lock) { romWithSaveError?.sha256 }
 
     data class SaveDocument(val romSha256: String, val bytes: ByteArray)
 
@@ -60,35 +64,63 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             handle = 0L
         }
         lastLoadedRom = null
+        romWithSaveError = null
         persistedSave = null
         persisted
     }
 
     fun loadRom(loaded: RomLoader.LoadedRom): GbaRuntimeBridge.RuntimeStatus = synchronized(lock) {
-        if (closed.get()) return@synchronized GbaRuntimeBridge.RuntimeStatus.InvalidArgument
+        romWithSaveError = null
+        loadRomLocked(loaded, null)
+    }
+
+    internal fun recoverCartridge(expectedRomSha256: String, backup: ByteArray): RomLoader.LoadedRom = synchronized(lock) {
+        val rom = romWithSaveError?.takeIf { it.sha256 == expectedRomSha256 }
+            ?: throw IOException("Select the affected ROM again before restoring its cartridge backup")
+        val status = loadRomLocked(rom, backup)
+        if (status != GbaRuntimeBridge.RuntimeStatus.Ok) throw IOException("ROM recovery failed: ${status.name}")
+        rom
+    }
+
+    private fun loadRomLocked(loaded: RomLoader.LoadedRom, recovery: ByteArray?): GbaRuntimeBridge.RuntimeStatus {
+        if (closed.get()) return GbaRuntimeBridge.RuntimeStatus.InvalidArgument
         flushCartridgeSaveLocked()
-        val previousSave = if (handle != 0L && lastLoadedRom?.sha256 == loaded.sha256) {
+        val previousSave = if (recovery == null && handle != 0L && lastLoadedRom?.sha256 == loaded.sha256) {
             GbaRuntimeBridge.exportCartridgeSave(handle)?.takeIf { it.isNotEmpty() }
         } else {
             null
         }
         val next = GbaRuntimeBridge.nativeCreate()
         check(next != 0L) { "nativeCreate failed" }
-        try {
+        return try {
             val status = GbaRuntimeBridge.loadRom(next, loaded.bytes)
-            if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return@synchronized status
+            if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return status
             val identity = saveIdentity(next, loaded)
-            val restore = previousSave ?: identity?.let { cartridgeSaves?.read(it) }
-            if (restore != null) {
-                val imported = GbaRuntimeBridge.importCartridgeSave(next, restore)
-                if (imported != GbaRuntimeBridge.PersistenceStatus.Ok) {
-                    throw IOException("Saved cartridge data was rejected: ${imported.name}")
+            val restore = try {
+                val data = if (recovery != null) {
+                    CartridgeSaveFile.decode(checkNotNull(identity), recovery)
+                } else {
+                    previousSave ?: identity?.let { cartridgeSaves?.read(it) }
                 }
+                if (data != null) {
+                    val imported = GbaRuntimeBridge.importCartridgeSave(next, data)
+                    if (imported != GbaRuntimeBridge.PersistenceStatus.Ok) {
+                        throw IOException("Saved cartridge data was rejected: ${imported.name}")
+                    }
+                }
+                if (recovery != null) {
+                    checkNotNull(cartridgeSaves).replaceFromRecovery(checkNotNull(identity), checkNotNull(data))
+                }
+                data
+            } catch (failure: IOException) {
+                romWithSaveError = loaded
+                throw failure
             }
             val saved = restore ?: identity?.let { GbaRuntimeBridge.exportCartridgeSave(next) }
             if (handle != 0L) GbaRuntimeBridge.nativeDestroy(handle)
             handle = next
             lastLoadedRom = loaded
+            romWithSaveError = null
             persistedSave = saved
             status
         } finally {

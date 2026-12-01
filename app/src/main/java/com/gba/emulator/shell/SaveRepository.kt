@@ -55,8 +55,10 @@ internal object SaveRepository {
         context: Context,
         uri: Uri,
         romSha256: String,
-        copy: SaveRecoveryCatalog.Copy,
+        copyId: String,
     ): Result<Unit> = runCatching {
+        val copy = SaveRecoveryCatalog(context.filesDir).list(romSha256).singleOrNull { it.id == copyId }
+            ?: throw IOException("The selected recovery copy is unavailable")
         val kind = if (copy.cartridge) Kind.Cartridge else Kind.State
         val bytes = java.nio.file.Files.newInputStream(copy.path).use { it.readSaveBytes(kind.maxBytes) }
         writeBytesWithBackup(context, uri, bytes, romSha256, kind).getOrThrow()

@@ -165,11 +165,15 @@ void GbaApuAudioOutput::stop_locked() {
   }
   holder_->stream->requestStop();
   holder_->stream->close();
+  const auto remaining = holder_->callback->ring.available_frames();
+  const bool disconnected = holder_->callback->failed.load(std::memory_order_acquire);
   const auto trimmed = holder_->callback->trimmed_frames.load(std::memory_order_relaxed);
   const auto underruns = holder_->callback->playback_underruns.load(std::memory_order_relaxed);
   __android_log_print(ANDROID_LOG_DEBUG, kTag,
-                      "audio stream stopped: dropped_frames=%llu trimmed_frames=%u underruns=%u",
-                      static_cast<unsigned long long>(holder_->dropped_frames), trimmed, underruns);
+                      "audio stream stopped: disconnected=%d queued_frames_discarded=%zu "
+                      "overflow_dropped_frames=%llu trimmed_frames=%u underrun_callbacks=%u",
+                      disconnected, remaining, static_cast<unsigned long long>(holder_->dropped_frames),
+                      trimmed, underruns);
   holder_.reset();
 }
 

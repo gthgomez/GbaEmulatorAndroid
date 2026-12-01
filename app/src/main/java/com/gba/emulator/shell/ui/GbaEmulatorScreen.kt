@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +89,10 @@ fun GbaEmulatorScreen(
     var running by remember { mutableStateOf(false) }
     val initialName = session.loadedRom?.displayName?.substringBeforeLast('.') ?: "game"
     var romLoaded by remember { mutableStateOf(session.loadedRom != null) }
+    var recoveryRomSha by rememberSaveable {
+        mutableStateOf(session.recoverableRomSha256 ?: session.loadedRom?.sha256)
+    }
+    var damagedRomSha by rememberSaveable { mutableStateOf(session.recoverableRomSha256) }
     var lastMetadata by remember { mutableStateOf(session.getCartridgeMetadata()) }
     var suggestedSaveName by remember { mutableStateOf("$initialName.gbsv") }
     var suggestedStateName by remember { mutableStateOf("$initialName.gbss") }
@@ -101,6 +106,8 @@ fun GbaEmulatorScreen(
 
     fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
         romLoaded = true
+        recoveryRomSha = loaded.sha256
+        damagedRomSha = null
         val baseName = loaded.displayName.substringBeforeLast('.').ifEmpty { "game" }
         suggestedSaveName = "$baseName.gbsv"
         suggestedStateName = "$baseName.gbss"
@@ -126,6 +133,8 @@ fun GbaEmulatorScreen(
                 }
                 loadResult.fold(
                     onSuccess = { loaded ->
+                        recoveryRomSha = loaded.sha256
+                        damagedRomSha = null
                         val status = withContext(Dispatchers.IO) {
                             session.loadRom(loaded)
                         }
@@ -150,6 +159,7 @@ fun GbaEmulatorScreen(
                     },
                 )
             } catch (error: java.io.IOException) {
+                damagedRomSha = session.recoverableRomSha256
                 statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
             } finally {
                 running = false
@@ -241,20 +251,47 @@ fun GbaEmulatorScreen(
     }
 
     var recoveryCopies by remember { mutableStateOf<List<SaveRecoveryCatalog.Copy>?>(null) }
-    var selectedRecovery by remember { mutableStateOf<Pair<String, SaveRecoveryCatalog.Copy>?>(null) }
+    var recoveryExportRom by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveryExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveryRestoreRom by rememberSaveable { mutableStateOf<String?>(null) }
     val exportRecoveryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        val recovery = selectedRecovery
-        selectedRecovery = null
-        if (uri != null && recovery != null) {
+        val romSha = recoveryExportRom
+        val copyId = recoveryExportId
+        recoveryExportRom = null
+        recoveryExportId = null
+        if (uri != null && romSha != null && copyId != null) {
             scope.launch {
                 running = true
                 try {
                     withContext(Dispatchers.IO) {
-                        SaveRepository.exportRecovery(context, uri, recovery.first, recovery.second)
+                        SaveRepository.exportRecovery(context, uri, romSha, copyId)
                     }.fold(
                         onSuccess = { statusText = "Recovery copy exported" },
+                        onFailure = { error ->
+                            statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                        },
+                    )
+                } finally {
+                    running = false
+                }
+            }
+        }
+    }
+
+    val restoreRecoveryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val romSha = recoveryRestoreRom
+        recoveryRestoreRom = null
+        if (uri != null && romSha != null) {
+            scope.launch {
+                running = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge)
+                            .mapCatching { session.recoverCartridge(romSha, it) }
+                    }.fold(
+                        onSuccess = ::applyLoadedRom,
                         onFailure = { error ->
                             statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
                         },
@@ -274,8 +311,9 @@ fun GbaEmulatorScreen(
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                     copies.forEach { copy ->
                         TextButton(onClick = {
-                            val rom = session.loadedRom ?: return@TextButton
-                            selectedRecovery = rom.sha256 to copy
+                            val romSha = recoveryRomSha ?: return@TextButton
+                            recoveryExportRom = romSha
+                            recoveryExportId = copy.id
                             recoveryCopies = null
                             val extension = if (copy.cartridge) "gbsv" else "gbss"
                             exportRecoveryLauncher.launch("recovered-$extension.$extension")
@@ -718,11 +756,11 @@ fun GbaEmulatorScreen(
                         Text("Import legacy .sav")
                     }
 
-                    TextButton(enabled = romLoaded && !running, onClick = {
-                        val rom = session.loadedRom ?: return@TextButton
+                    TextButton(enabled = recoveryRomSha != null && !running, onClick = {
+                        val romSha = recoveryRomSha ?: return@TextButton
                         scope.launch {
                             withContext(Dispatchers.IO) {
-                                SaveRepository.recoveryCopies(context, rom.sha256)
+                                SaveRepository.recoveryCopies(context, romSha)
                             }.fold(
                                 onSuccess = { copies ->
                                     if (copies.isEmpty()) statusText = "No recovery copies for this ROM"
@@ -735,6 +773,14 @@ fun GbaEmulatorScreen(
                         }
                     }) {
                         Text("Export recovery copy")
+                    }
+                    damagedRomSha?.let { romSha ->
+                        TextButton(enabled = !running, onClick = {
+                            recoveryRestoreRom = romSha
+                            restoreRecoveryLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        }) {
+                            Text("Restore cartridge backup")
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))

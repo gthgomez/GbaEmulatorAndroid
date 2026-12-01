@@ -4,9 +4,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 import java.nio.file.Files
 
 @RunWith(AndroidJUnit4::class)
@@ -76,6 +79,44 @@ class NativeRuntimeTest {
             assertTrue(retained.any { Files.readAllBytes(it.path).contentEquals(newerBackup) })
         } finally {
             reopened.destroy()
+            session.destroy()
+            fixtureDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recoversCorruptPrimaryWithoutLosingEitherCopy() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixtureDir = Files.createTempDirectory(context.cacheDir.toPath(), "corrupt-save").toFile()
+        val store = CartridgeSaveStore(fixtureDir)
+        val bytes = SyntheticRom.buildPersistenceTestRom()
+        val rom = RomLoader.LoadedRom(bytes, "test.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow())
+        val identity = CartridgeSaveIdentity(rom.sha256, CartridgeMetadata.SaveType.Sram32k)
+        val save = ByteArray(identity.sizeBytes) { 0x36 }
+        val goodBackup = CartridgeSaveFile.encode(identity, save)
+        val damaged = byteArrayOf(7, 5, 1)
+        store.write(identity, save, null)
+        store.retainPrevious(identity, save)
+        val primary = fixtureDir.toPath().resolve("cartridge-saves/${rom.sha256}.gbsv")
+        Files.write(primary, damaged)
+        val session = EmulatorSession(store)
+        try {
+            assertThrows(IOException::class.java) { session.loadRom(rom) }
+            assertNull(session.loadedRom)
+            assertEquals(rom.sha256, session.recoverableRomSha256)
+            val wrongRom = identity.copy(romSha256 = "0".repeat(64))
+            assertThrows(IOException::class.java) {
+                session.recoverCartridge(rom.sha256, CartridgeSaveFile.encode(wrongRom, save))
+            }
+            assertArrayEquals(damaged, Files.readAllBytes(primary))
+            assertEquals(rom.sha256, session.recoverCartridge(rom.sha256, goodBackup).sha256)
+            assertArrayEquals(goodBackup, session.exportCartridgeSaveFile()!!.bytes)
+            assertArrayEquals(goodBackup, Files.readAllBytes(primary))
+            val copies = SaveRecoveryCatalog(fixtureDir).list(rom.sha256).map { Files.readAllBytes(it.path) }
+            assertTrue(copies.any { it.contentEquals(goodBackup) })
+            assertTrue(copies.any { it.contentEquals(damaged) })
+        } finally {
             session.destroy()
             fixtureDir.deleteRecursively()
         }

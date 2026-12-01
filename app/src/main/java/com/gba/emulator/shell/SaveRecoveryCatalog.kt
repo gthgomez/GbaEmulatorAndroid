@@ -8,7 +8,7 @@ import java.nio.file.Path
 internal class SaveRecoveryCatalog(filesDir: File) {
     private val root = filesDir.toPath().resolve("save-recovery")
 
-    data class Copy(val path: Path, val size: Long, val modifiedMillis: Long) {
+    data class Copy(val id: String, val path: Path, val size: Long, val modifiedMillis: Long) {
         val label: String get() = "${path.parent.fileName} / ${path.fileName}"
         val cartridge: Boolean get() = path.parent.parent.parent.fileName.toString() == "Cartridge"
     }
@@ -18,11 +18,11 @@ internal class SaveRecoveryCatalog(filesDir: File) {
         return root.resolve(romSha256).resolve(kind).resolve(source)
     }
 
-    fun retainCartridge(identity: CartridgeSaveIdentity, payload: ByteArray) {
+    fun retainCartridge(identity: CartridgeSaveIdentity, data: ByteArray) {
         val directory = directory(identity.romSha256, "Cartridge", "session")
         Files.createDirectories(directory)
         val record = Files.createTempDirectory(directory, "cartridge-")
-        writeAtomic(record.resolve("previous"), CartridgeSaveFile.encode(identity, payload))
+        writeAtomic(record.resolve("previous"), data)
     }
 
     fun list(romSha256: String): List<Copy> {
@@ -34,7 +34,10 @@ internal class SaveRecoveryCatalog(filesDir: File) {
                 .filter { it.nameCount == romRoot.nameCount + 4 }
                 .filter { it.fileName.toString() in setOf("previous", "pending") }
                 .filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }
-                .map { Copy(it, Files.size(it), Files.getLastModifiedTime(it, NOFOLLOW_LINKS).toMillis()) }
+                .map {
+                    Copy(romRoot.relativize(it).toString(), it, Files.size(it),
+                        Files.getLastModifiedTime(it, NOFOLLOW_LINKS).toMillis())
+                }
                 .filter { it.size > 0 }
                 .sortedByDescending { it.modifiedMillis }
                 .toList()

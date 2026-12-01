@@ -102,6 +102,17 @@ class CoreQualificationTest(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("locked core build snapshot changed", rejected.stderr)
 
+    def test_replace_object_cannot_substitute_locked_inputs(self):
+        self.git("replace", self.current, self.original)
+        self.git("read-tree", "--reset", "-u", "HEAD")
+        self.assertNotEqual(self.run_bootstrap("--verify").returncode, 0)
+        self.git("--no-replace-objects", "read-tree", "--reset", "-u", "HEAD")
+        output = self.root / "build" / "snapshot"
+        result = self.run_bootstrap("--build-identity", "--snapshot-dir", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        header = output / self.header.relative_to(self.core)
+        self.assertEqual(header.read_text(encoding="utf-8"), "second\n")
+
 
 if __name__ == "__main__":
     unittest.main()

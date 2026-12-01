@@ -75,14 +75,14 @@ internal class CartridgeSaveStore(filesDir: File) {
 
     private fun path(identity: CartridgeSaveIdentity) = directory.resolve("${identity.romSha256}.gbsv")
 
-    fun read(identity: CartridgeSaveIdentity): ByteArray? {
-        val bytes = try {
-            Files.newInputStream(path(identity)).use { it.readSaveBytes(CartridgeSaveFile.MAX_BYTES) }
-        } catch (_: NoSuchFileException) {
-            return null
-        }
-        return CartridgeSaveFile.decode(identity, bytes)
+    private fun readFile(identity: CartridgeSaveIdentity): ByteArray? = try {
+        Files.newInputStream(path(identity)).use { it.readSaveBytes(CartridgeSaveFile.MAX_BYTES) }
+    } catch (_: NoSuchFileException) {
+        null
     }
+
+    fun read(identity: CartridgeSaveIdentity): ByteArray? =
+        readFile(identity)?.let { CartridgeSaveFile.decode(identity, it) }
 
     fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) = synchronized(writeLock) {
         val previous = read(identity)
@@ -93,7 +93,22 @@ internal class CartridgeSaveStore(filesDir: File) {
     }
 
     fun retainPrevious(identity: CartridgeSaveIdentity, payload: ByteArray) {
-        recovery.retainCartridge(identity, payload)
+        recovery.retainCartridge(identity, CartridgeSaveFile.encode(identity, payload))
+    }
+
+    fun replaceFromRecovery(identity: CartridgeSaveIdentity, payload: ByteArray) = synchronized(writeLock) {
+        val replacement = CartridgeSaveFile.encode(identity, payload)
+        readFile(identity)?.let { current ->
+            val stillDamaged = try {
+                CartridgeSaveFile.decode(identity, current)
+                false
+            } catch (_: IOException) {
+                true
+            }
+            if (!stillDamaged) throw IOException("The cartridge save is already valid. Reload the ROM before importing a backup.")
+            recovery.retainCartridge(identity, current)
+        }
+        writeAtomic(path(identity), replacement)
     }
 
     private companion object {

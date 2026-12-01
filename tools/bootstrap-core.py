@@ -65,7 +65,7 @@ def load_lock(lock_path: Path) -> tuple[str, str, str]:
 
 def git(*args: str, cwd: Path | None = None) -> str:
     result = subprocess.run(
-        ["git", *args], cwd=str(cwd) if cwd else None,
+        ["git", "--no-replace-objects", *args], cwd=str(cwd) if cwd else None,
         capture_output=True, text=True,
     )
     if result.returncode != 0:
@@ -113,7 +113,7 @@ def prepare_snapshot(core_dir: Path, commit: str, destination: Path) -> None:
                  cwd=core_dir).splitlines()
     try:
         archive = subprocess.check_output(
-            ["git", "archive", "--format=zip", commit, "--", *inputs], cwd=core_dir,
+            ["git", "--no-replace-objects", "archive", "--format=zip", commit, "--", *inputs], cwd=core_dir,
         )
         with zipfile.ZipFile(io.BytesIO(archive)) as entries:
             files = [entry for entry in entries.infolist() if not entry.is_dir()]
