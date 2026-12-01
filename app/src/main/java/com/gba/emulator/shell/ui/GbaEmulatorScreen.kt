@@ -85,10 +85,12 @@ fun GbaEmulatorScreen(
 
     var statusText by remember(readyMessage) { mutableStateOf(readyMessage) }
     var running by remember { mutableStateOf(false) }
-    var romLoaded by remember { mutableStateOf(false) }
-    var lastMetadata by remember { mutableStateOf<CartridgeMetadata?>(null) }
-    var suggestedSaveName by remember { mutableStateOf("game.sav") }
-    var suggestedStateName by remember { mutableStateOf("game.gbss") }
+    val initialName = session.loadedRom?.displayName?.substringBeforeLast('.') ?: "game"
+    var romLoaded by remember { mutableStateOf(session.loadedRom != null) }
+    var lastMetadata by remember { mutableStateOf(session.getCartridgeMetadata()) }
+    var suggestedSaveName by remember { mutableStateOf("$initialName.gbsv") }
+    var suggestedStateName by remember { mutableStateOf("$initialName.gbss") }
+    var confirmLegacyImport by remember { mutableStateOf(false) }
     var framebufferBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var devToolsExpanded by remember { mutableStateOf(false) }
 
@@ -99,7 +101,7 @@ fun GbaEmulatorScreen(
     fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
         romLoaded = true
         val baseName = loaded.displayName.substringBeforeLast('.').ifEmpty { "game" }
-        suggestedSaveName = "$baseName.sav"
+        suggestedSaveName = "$baseName.gbsv"
         suggestedStateName = "$baseName.gbss"
         lastMetadata = session.getCartridgeMetadata()
         val saveHint = saveHintLabels[loaded.validation.saveTypeHint] ?: loaded.validation.saveTypeHint.name
@@ -123,7 +125,7 @@ fun GbaEmulatorScreen(
                 }
                 loadResult.fold(
                     onSuccess = { loaded ->
-                        val status = withContext(Dispatchers.Default) {
+                        val status = withContext(Dispatchers.IO) {
                             session.loadRom(loaded)
                         }
                         if (!isActive) {
@@ -146,6 +148,8 @@ fun GbaEmulatorScreen(
                         )
                     },
                 )
+            } catch (error: java.io.IOException) {
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
             } finally {
                 running = false
             }
@@ -161,17 +165,46 @@ fun GbaEmulatorScreen(
         scope.launch {
             running = true
             try {
-                val bytes = withContext(Dispatchers.Default) { session.exportCartridgeSave() }
-                if (bytes == null || bytes.isEmpty()) {
+                val document = withContext(Dispatchers.IO) { session.exportCartridgeSaveFile() }
+                if (document == null || document.bytes.isEmpty()) {
                     statusText = noSaveDataMessage
                     return@launch
                 }
                 val writeResult = withContext(Dispatchers.IO) {
-                    SaveRepository.writeBytesWithBackup(context, uri, bytes)
+                    SaveRepository.writeBytesWithBackup(context, uri, document.bytes, document.romSha256, SaveRepository.Kind.Cartridge)
                 }
                 writeResult.fold(
                     onSuccess = {
-                        statusText = saveExportedFormat.format(bytes.size, SaveRepository.sha256Hex(bytes))
+                        statusText = saveExportedFormat.format(document.bytes.size, SaveRepository.sha256Hex(document.bytes))
+                    },
+                    onFailure = { error ->
+                        statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                    },
+                )
+            } catch (error: java.io.IOException) {
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+            } finally {
+                running = false
+            }
+        }
+    }
+
+    fun importCartridgeDocument(uri: android.net.Uri, legacyRaw: Boolean) {
+        scope.launch {
+            running = true
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge).mapCatching { bytes ->
+                        session.importCartridgeSaveFile(bytes, legacyRaw) to bytes
+                    }
+                }
+                imported.fold(
+                    onSuccess = { (status, bytes) ->
+                        statusText = if (status == GbaRuntimeBridge.PersistenceStatus.Ok) {
+                            saveImportedFormat.format(bytes.size, SaveRepository.sha256Hex(bytes))
+                        } else {
+                            persistenceImportFailedFormat.format(status.name)
+                        }
                     },
                     onFailure = { error ->
                         statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
@@ -183,38 +216,27 @@ fun GbaEmulatorScreen(
         }
     }
 
-    val importSaveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            running = true
-            try {
-                val readResult = withContext(Dispatchers.IO) { SaveRepository.readAllBytes(context, uri) }
-                readResult.fold(
-                    onSuccess = { bytes ->
-                        val importStatus = withContext(Dispatchers.Default) {
-                            session.importCartridgeSave(bytes)
-                        }
-                        if (importStatus == GbaRuntimeBridge.PersistenceStatus.Ok) {
-                            statusText = saveImportedFormat.format(
-                                bytes.size,
-                                SaveRepository.sha256Hex(bytes),
-                            )
-                        } else {
-                            statusText = persistenceImportFailedFormat.format(importStatus.name)
-                        }
-                    },
-                    onFailure = { error ->
-                        statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
-                    },
-                )
-            } finally {
-                running = false
-            }
-        }
+    val importSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importCartridgeDocument(uri, legacyRaw = false)
+    }
+    val importLegacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importCartridgeDocument(uri, legacyRaw = true)
+    }
+    if (confirmLegacyImport) {
+        AlertDialog(
+            onDismissRequest = { confirmLegacyImport = false },
+            title = { Text("Import legacy cartridge save") },
+            text = { Text("Raw .sav files contain only cartridge data. Select a save for the current ROM.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLegacyImport = false
+                    importLegacyLauncher.launch(arrayOf("*/*"))
+                }) { Text("Choose .sav") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLegacyImport = false }) { Text("Cancel") }
+            },
+        )
     }
 
     val exportSaveStateLauncher = rememberLauncherForActivityResult(
@@ -226,17 +248,17 @@ fun GbaEmulatorScreen(
         scope.launch {
             running = true
             try {
-                val bytes = withContext(Dispatchers.Default) { session.encodeSaveState() }
-                if (bytes == null || bytes.isEmpty()) {
+                val document = withContext(Dispatchers.Default) { session.encodeSaveState() }
+                if (document == null || document.bytes.isEmpty()) {
                     statusText = noSaveDataMessage
                     return@launch
                 }
                 val writeResult = withContext(Dispatchers.IO) {
-                    SaveRepository.writeBytesWithBackup(context, uri, bytes)
+                    SaveRepository.writeBytesWithBackup(context, uri, document.bytes, document.romSha256, SaveRepository.Kind.State)
                 }
                 writeResult.fold(
                     onSuccess = {
-                        statusText = saveStateExportedFormat.format(bytes.size)
+                        statusText = saveStateExportedFormat.format(document.bytes.size)
                     },
                     onFailure = { error ->
                         statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
@@ -257,10 +279,10 @@ fun GbaEmulatorScreen(
         scope.launch {
             running = true
             try {
-                val readResult = withContext(Dispatchers.IO) { SaveRepository.readAllBytes(context, uri) }
+                val readResult = withContext(Dispatchers.IO) { SaveRepository.read(context, uri, SaveRepository.Kind.State) }
                 readResult.fold(
                     onSuccess = { bytes ->
-                        val decodeStatus = withContext(Dispatchers.Default) {
+                        val decodeStatus = withContext(Dispatchers.IO) {
                             session.loadSaveState(bytes)
                         }
                         if (decodeStatus == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
@@ -273,6 +295,8 @@ fun GbaEmulatorScreen(
                         statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
                     },
                 )
+            } catch (error: java.io.IOException) {
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
             } finally {
                 running = false
             }
@@ -497,7 +521,7 @@ fun GbaEmulatorScreen(
                                     )
                                 }
                             }
-                            
+
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = lastMetadata?.title ?: "Unknown Game",
@@ -591,7 +615,7 @@ fun GbaEmulatorScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -599,13 +623,13 @@ fun GbaEmulatorScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Cartridge Backup (.sav)",
+                                text = "Cartridge Backup (.gbsv)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Export/Import direct game saves",
+                                text = "Verified backups for the loaded ROM",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -636,6 +660,10 @@ fun GbaEmulatorScreen(
                                 )
                             }
                         }
+                    }
+
+                    TextButton(enabled = romLoaded && !running, onClick = { confirmLegacyImport = true }) {
+                        Text("Import legacy .sav")
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))

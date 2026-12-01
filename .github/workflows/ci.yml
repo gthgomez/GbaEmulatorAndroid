@@ -13,14 +13,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # The app's native build compiles the core engine in from
-      # $GBA_EMULATOR_ROOT. The core pin lives in core.lock.json (single
-      # source of truth, currently ed73298 — the issue-#15 windowing fix);
-      # tools/bootstrap-core.py fetches exactly that commit and verifies it.
+      - name: Check core qualification negative controls
+        run: python3 tools/test-bootstrap-core.py
+
       - name: Bootstrap core engine from core.lock.json
         id: core
         run: |
-          echo "path=$(python3 tools/bootstrap-core.py --dest "$GITHUB_WORKSPACE/deps/GBA_Emulator")" >> "$GITHUB_OUTPUT"
+          core_path="$(python3 tools/bootstrap-core.py --dest "$GITHUB_WORKSPACE/deps/GBA_Emulator")"
+          printf '%s\n' "path=$core_path" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -42,4 +42,22 @@ jobs:
       - name: Build and run unit tests
         env:
           GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path }}
-        run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+
+  audio-queue:
+    name: Native audio queue (${{ matrix.sanitizer }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address,undefined, thread]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile and exercise the PCM queue
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -pthread \
+            -fno-omit-frame-pointer -fno-sanitize-recover=all -fsanitize="$SANITIZER" \
+            -Iapp/src/main/cpp app/src/test/cpp/stereo_pcm_queue_test.cpp -o "$RUNNER_TEMP/stereo-pcm-queue"
+          "$RUNNER_TEMP/stereo-pcm-queue"

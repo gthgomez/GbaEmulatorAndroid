@@ -1,23 +1,26 @@
 package com.gba.emulator.shell
 
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Long-lived native [AndroidRuntime] handle for gameplay (not one-shot self-tests).
  * All native entry points are serialized to avoid JNI races with the frame loop.
  */
-class EmulatorSession {
+class EmulatorSession internal constructor(private val cartridgeSaves: CartridgeSaveStore?) {
+    constructor() : this(null)
+
     private var handle: Long = 0L
     private val lock = Any()
     private val closed = AtomicBoolean(false)
 
-    var onEmulationPaused: (() -> Unit)? = null
+    private var persistedSave: ByteArray? = null
+    private var lastLoadedRom: RomLoader.LoadedRom? = null
 
-    var lastPauseFlushedSave: ByteArray? = null
-        private set
+    val loadedRom: RomLoader.LoadedRom?
+        get() = synchronized(lock) { lastLoadedRom }
 
-    var lastLoadedRom: RomLoader.LoadedRom? = null
-        private set
+    data class SaveDocument(val romSha256: String, val bytes: ByteArray)
 
     val isActive: Boolean
         get() = synchronized(lock) { !closed.get() && handle != 0L }
@@ -32,56 +35,76 @@ class EmulatorSession {
         }
     }
 
-    fun notifyEmulationPaused() {
-        synchronized(lock) {
-            if (!closed.get() && handle != 0L) {
-                lastPauseFlushedSave = GbaRuntimeBridge.exportCartridgeSave(handle)
+    fun notifyEmulationPaused(): Result<Unit> = flushCartridgeSave()
+
+    fun flushCartridgeSave(): Result<Unit> = runCatching {
+        synchronized(lock) { flushCartridgeSaveLocked() }
+    }
+
+    private fun flushCartridgeSaveLocked() {
+        val store = cartridgeSaves ?: return
+        val rom = lastLoadedRom ?: return
+        val identity = saveIdentity(handle, rom) ?: return
+        val save = GbaRuntimeBridge.exportCartridgeSave(handle)
+            ?: throw IOException("Could not capture cartridge save")
+        if (persistedSave?.contentEquals(save) == true) return
+        store.write(identity, save, persistedSave)
+        persistedSave = save
+    }
+
+    fun destroy(): Result<Unit> = synchronized(lock) {
+        val persisted = runCatching { flushCartridgeSaveLocked() }
+        closed.set(true)
+        if (handle != 0L) {
+            GbaRuntimeBridge.nativeDestroy(handle)
+            handle = 0L
+        }
+        lastLoadedRom = null
+        persistedSave = null
+        persisted
+    }
+
+    fun loadRom(loaded: RomLoader.LoadedRom): GbaRuntimeBridge.RuntimeStatus = synchronized(lock) {
+        if (closed.get()) return@synchronized GbaRuntimeBridge.RuntimeStatus.InvalidArgument
+        flushCartridgeSaveLocked()
+        val previousSave = if (handle != 0L && lastLoadedRom?.sha256 == loaded.sha256) {
+            GbaRuntimeBridge.exportCartridgeSave(handle)?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val next = GbaRuntimeBridge.nativeCreate()
+        check(next != 0L) { "nativeCreate failed" }
+        try {
+            val status = GbaRuntimeBridge.loadRom(next, loaded.bytes)
+            if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return@synchronized status
+            val identity = saveIdentity(next, loaded)
+            val restore = previousSave ?: identity?.let { cartridgeSaves?.read(it) }
+            if (restore != null) {
+                val imported = GbaRuntimeBridge.importCartridgeSave(next, restore)
+                if (imported != GbaRuntimeBridge.PersistenceStatus.Ok) {
+                    throw IOException("Saved cartridge data was rejected: ${imported.name}")
+                }
             }
-            onEmulationPaused?.invoke()
+            val saved = restore ?: identity?.let { GbaRuntimeBridge.exportCartridgeSave(next) }
+            if (handle != 0L) GbaRuntimeBridge.nativeDestroy(handle)
+            handle = next
+            lastLoadedRom = loaded
+            persistedSave = saved
+            status
+        } finally {
+            if (handle != next) GbaRuntimeBridge.nativeDestroy(next)
         }
     }
 
-    fun destroy() {
-        synchronized(lock) {
-            closed.set(true)
-            if (handle != 0L) {
-                GbaRuntimeBridge.nativeDestroy(handle)
-                handle = 0L
-            }
-            lastLoadedRom = null
-        }
+    fun reloadLastRom(): GbaRuntimeBridge.RuntimeStatus = synchronized(lock) {
+        lastLoadedRom?.let(::loadRom) ?: GbaRuntimeBridge.RuntimeStatus.InvalidArgument
     }
 
-    fun loadRom(loaded: RomLoader.LoadedRom): GbaRuntimeBridge.RuntimeStatus {
-        synchronized(lock) {
-            if (closed.get()) {
-                return GbaRuntimeBridge.RuntimeStatus.InvalidArgument
-            }
-            ensureCreated()
-            val status = GbaRuntimeBridge.loadRom(handle, loaded.bytes)
-            if (status == GbaRuntimeBridge.RuntimeStatus.Ok) {
-                lastLoadedRom = loaded
-            }
-            return status
-        }
-    }
-
-    fun reloadLastRom(): GbaRuntimeBridge.RuntimeStatus {
-        synchronized(lock) {
-            val rom = lastLoadedRom ?: return GbaRuntimeBridge.RuntimeStatus.InvalidArgument
-            if (closed.get() || handle == 0L) {
-                return GbaRuntimeBridge.RuntimeStatus.InvalidArgument
-            }
-            return GbaRuntimeBridge.loadRom(handle, rom.bytes)
-        }
-    }
-
-    fun resetRuntime(): GbaRuntimeBridge.RuntimeStatus {
-        synchronized(lock) {
-            if (closed.get() || handle == 0L) {
-                return GbaRuntimeBridge.RuntimeStatus.InvalidArgument
-            }
-            return GbaRuntimeBridge.reset(handle)
+    private fun saveIdentity(nativeHandle: Long, loaded: RomLoader.LoadedRom): CartridgeSaveIdentity? {
+        val type = GbaRuntimeBridge.getCartridgeMetadata(nativeHandle)?.saveType
+        return when (type) {
+            null, CartridgeMetadata.SaveType.None, CartridgeMetadata.SaveType.Ambiguous -> null
+            else -> CartridgeSaveIdentity(loaded.sha256, type)
         }
     }
 
@@ -132,31 +155,37 @@ class EmulatorSession {
         }
     }
 
-    fun exportCartridgeSave(): ByteArray? {
-        synchronized(lock) {
-            if (closed.get() || handle == 0L) {
-                return null
-            }
-            return GbaRuntimeBridge.exportCartridgeSave(handle)
-        }
+    fun exportCartridgeSaveFile(): SaveDocument? = synchronized(lock) {
+        val rom = lastLoadedRom ?: return@synchronized null
+        val identity = saveIdentity(handle, rom) ?: return@synchronized null
+        val save = GbaRuntimeBridge.exportCartridgeSave(handle) ?: return@synchronized null
+        SaveDocument(rom.sha256, CartridgeSaveFile.encode(identity, save))
     }
 
-    fun importCartridgeSave(saveBytes: ByteArray): GbaRuntimeBridge.PersistenceStatus {
+    fun importCartridgeSaveFile(data: ByteArray, legacyRaw: Boolean): GbaRuntimeBridge.PersistenceStatus =
         synchronized(lock) {
-            if (closed.get() || handle == 0L) {
-                return GbaRuntimeBridge.PersistenceStatus.InvalidArgument
+            val rom = lastLoadedRom ?: return@synchronized GbaRuntimeBridge.PersistenceStatus.InvalidArgument
+            val identity = saveIdentity(handle, rom) ?: return@synchronized GbaRuntimeBridge.PersistenceStatus.NoSaveConfigured
+            val payload = if (legacyRaw) data.also(identity::checkSize) else CartridgeSaveFile.decode(identity, data)
+            val previous = GbaRuntimeBridge.exportCartridgeSave(handle)
+                ?: throw IOException("Could not capture cartridge save before import")
+            flushCartridgeSaveLocked()
+            val result = GbaRuntimeBridge.importCartridgeSave(handle, payload)
+            if (result == GbaRuntimeBridge.PersistenceStatus.Ok) {
+                try {
+                    flushCartridgeSaveLocked()
+                } catch (failure: Exception) {
+                    GbaRuntimeBridge.importCartridgeSave(handle, previous)
+                    throw failure
+                }
             }
-            return GbaRuntimeBridge.importCartridgeSave(handle, saveBytes)
+            result
         }
-    }
 
-    fun encodeSaveState(): ByteArray? {
-        synchronized(lock) {
-            if (closed.get() || handle == 0L) {
-                return null
-            }
-            return GbaRuntimeBridge.encodeSaveState(handle)
-        }
+    fun encodeSaveState(): SaveDocument? = synchronized(lock) {
+        val rom = lastLoadedRom ?: return@synchronized null
+        val state = GbaRuntimeBridge.encodeSaveState(handle) ?: return@synchronized null
+        SaveDocument(rom.sha256, state)
     }
 
     fun loadSaveState(stateBytes: ByteArray): GbaRuntimeBridge.SaveStateDecodeStatus {
@@ -164,6 +193,7 @@ class EmulatorSession {
             if (closed.get() || handle == 0L) {
                 return GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall
             }
+            flushCartridgeSaveLocked()
             return GbaRuntimeBridge.loadSaveState(handle, stateBytes)
         }
     }
@@ -181,26 +211,24 @@ class EmulatorSession {
         }
     }
 
-    data class PresentedFrameStep(
+    data class GameplayStep(
         val frame: GbaRuntimeBridge.FrameResult,
-        val pixels: ShortArray,
-        val audioBatch: ShortArray,
         val audioBatchSize: Int,
     )
 
-    fun stepFrameAndPresent(
+    fun stepGameplayFrame(
         pixelsDest: ShortArray,
         audioDest: ShortArray,
         maxInstructionSteps: Int = DEFAULT_MAX_INSTRUCTIONS_PER_FRAME,
-    ): PresentedFrameStep? {
+    ): GameplayStep? {
         synchronized(lock) {
             if (closed.get() || handle == 0L) {
                 return null
             }
             val frame = GbaRuntimeBridge.stepFrame(handle, maxInstructionSteps)
-            GbaRuntimeBridge.copyFramebuffer(handle, pixelsDest)
-            val audioLength = GbaRuntimeBridge.drainAudioBatch(handle, audioDest)
-            return PresentedFrameStep(frame, pixelsDest, audioDest, audioLength)
+            if (frame.hasFreshVideo) GbaRuntimeBridge.copyFramebuffer(handle, pixelsDest)
+            val audioLength = if (frame.frameComplete) GbaRuntimeBridge.drainAudioBatch(handle, audioDest) else 0
+            return GameplayStep(frame, audioLength)
         }
     }
 

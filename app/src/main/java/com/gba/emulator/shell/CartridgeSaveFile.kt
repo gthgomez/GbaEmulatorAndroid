@@ -1,0 +1,93 @@
+package com.gba.emulator.shell
+
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.security.MessageDigest
+
+internal data class CartridgeSaveIdentity(
+    val romSha256: String,
+    val type: CartridgeMetadata.SaveType,
+) {
+    val sizeBytes = when (type) {
+        CartridgeMetadata.SaveType.Sram32k -> 32 * 1024
+        CartridgeMetadata.SaveType.Flash64k -> 64 * 1024
+        CartridgeMetadata.SaveType.Flash128k -> 128 * 1024
+        CartridgeMetadata.SaveType.Eeprom512 -> 512
+        CartridgeMetadata.SaveType.Eeprom8k -> 8 * 1024
+        else -> throw IllegalArgumentException("Cartridge has no configured save type")
+    }
+
+    init {
+        require(romSha256.matches(Regex("[0-9a-f]{64}")))
+    }
+
+    fun checkSize(payload: ByteArray) {
+        if (payload.size != sizeBytes) {
+            throw IOException("Expected $sizeBytes bytes for ${type.name}, found ${payload.size}")
+        }
+    }
+}
+
+/** The .gbsv format binds the cartridge payload to the exact loaded ROM and save protocol. */
+internal object CartridgeSaveFile {
+    private const val MAGIC = 0x47425331 // GBS1
+    private const val ROM_HASH_SIZE = 64
+    private const val DIGEST_SIZE = 32
+    private const val HEADER_SIZE = 8 + ROM_HASH_SIZE + DIGEST_SIZE
+    const val MAX_BYTES = HEADER_SIZE + 128 * 1024
+
+    fun encode(identity: CartridgeSaveIdentity, payload: ByteArray): ByteArray {
+        identity.checkSize(payload)
+        return ByteBuffer.allocate(HEADER_SIZE + payload.size)
+            .putInt(MAGIC)
+            .putInt(identity.type.nativeCode)
+            .put(identity.romSha256.toByteArray(Charsets.US_ASCII))
+            .put(digest(payload))
+            .put(payload)
+            .array()
+    }
+
+    fun decode(identity: CartridgeSaveIdentity, data: ByteArray): ByteArray {
+        if (data.size < HEADER_SIZE) throw IOException("Invalid cartridge backup header")
+        val input = ByteBuffer.wrap(data)
+        if (input.int != MAGIC) throw IOException("Invalid cartridge backup format")
+        if (input.int != identity.type.nativeCode) throw IOException("Incompatible cartridge save type")
+        val rom = ByteArray(ROM_HASH_SIZE).also { input.get(it) }
+        if (String(rom, Charsets.US_ASCII) != identity.romSha256) {
+            throw IOException("Cartridge backup belongs to a different ROM")
+        }
+        val checksum = ByteArray(DIGEST_SIZE).also { input.get(it) }
+        if (input.remaining() != identity.sizeBytes) throw IOException("Invalid cartridge backup length")
+        val payload = ByteArray(identity.sizeBytes).also { input.get(it) }
+        if (!MessageDigest.isEqual(checksum, digest(payload))) throw IOException("Cartridge backup checksum mismatch")
+        return payload
+    }
+
+    private fun digest(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+}
+
+internal class CartridgeSaveStore(filesDir: File) {
+    private val directory = filesDir.toPath().resolve("cartridge-saves")
+
+    private fun path(identity: CartridgeSaveIdentity) = directory.resolve("${identity.romSha256}.gbsv")
+
+    fun read(identity: CartridgeSaveIdentity): ByteArray? {
+        val bytes = try {
+            Files.newInputStream(path(identity)).use { it.readSaveBytes(CartridgeSaveFile.MAX_BYTES) }
+        } catch (_: NoSuchFileException) {
+            return null
+        }
+        return CartridgeSaveFile.decode(identity, bytes)
+    }
+
+    fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) {
+        val previous = read(identity)
+        if (previous != null && expectedPrevious?.contentEquals(previous) != true) {
+            throw IOException("Cartridge save on disk changed after the game loaded")
+        }
+        writeAtomic(path(identity), CartridgeSaveFile.encode(identity, payload))
+    }
+}

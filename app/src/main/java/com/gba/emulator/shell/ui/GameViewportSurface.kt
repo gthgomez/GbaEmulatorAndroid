@@ -10,6 +10,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.gba.emulator.shell.GbaRuntimeBridge
+import java.util.concurrent.ArrayBlockingQueue
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Outcome of a [GameViewportSurfaceController.presentOnSurface] attempt. Lets the frame loop
@@ -38,6 +42,63 @@ enum class PresentResult {
  * caching issues with per-frame RGB565 uploads.
  */
 class GameViewportSurfaceController {
+    data class PresentationStats(val posted: Long = 0, val unavailable: Long = 0, val failed: Long = 0)
+
+    private data class Frame(val generation: Int, val pixels: ShortArray)
+
+    // At most one buffer is pending, one is being drawn and one is being copied.
+    private val free = ArrayBlockingQueue<ShortArray>(3).apply {
+        repeat(3) { add(ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)) }
+    }
+    private val frames = Channel<Frame>(Channel.CONFLATED, onUndeliveredElement = { free.add(it.pixels) })
+    private val presentedGeneration = MutableStateFlow<Int?>(null)
+    val lastPresentedGeneration = presentedGeneration.asStateFlow()
+
+    @Volatile private var activeGeneration = 0
+    @Volatile var stats = PresentationStats()
+        private set
+
+    fun invalidate(generation: Int) {
+        activeGeneration = generation
+        presentedGeneration.value = null
+    }
+
+    fun submit(generation: Int, pixels: ShortArray) {
+        if (generation != activeGeneration) return
+        val target = free.poll() ?: return
+        pixels.copyInto(target)
+        if (frames.trySend(Frame(generation, target)).isFailure) free.add(target)
+    }
+
+    suspend fun presentFrames() {
+        for (frame in frames) {
+            try {
+                if (frame.generation != activeGeneration) continue
+                val result = try {
+                    presentOnSurface(prepareBitmap(frame.pixels), frame.generation)
+                } catch (_: IllegalStateException) {
+                    PresentResult.LockFailed
+                } catch (_: IllegalArgumentException) {
+                    PresentResult.LockFailed
+                }
+                stats = when (result) {
+                    PresentResult.Posted -> {
+                        if (activeGeneration == frame.generation) presentedGeneration.value = frame.generation
+                        stats.copy(posted = stats.posted + 1)
+                    }
+                    PresentResult.LockFailed -> stats.copy(failed = stats.failed + 1)
+                    else -> stats.copy(unavailable = stats.unavailable + 1)
+                }
+            } finally {
+                free.add(frame.pixels)
+            }
+        }
+    }
+
+    fun close() {
+        frames.cancel()
+    }
+
     private val bitmap = Bitmap.createBitmap(
         GbaRuntimeBridge.SCREEN_WIDTH,
         GbaRuntimeBridge.SCREEN_HEIGHT,
@@ -104,7 +165,7 @@ class GameViewportSurfaceController {
      * is available, and a slow lock blocks this (non-main) thread. Returns
      * [PresentResult.Posted] only when [SurfaceHolder.unlockCanvasAndPost] actually ran.
      */
-    fun presentOnSurface(frameBitmap: Bitmap): PresentResult {
+    private fun presentOnSurface(frameBitmap: Bitmap, generation: Int): PresentResult {
         lastPresentNanos = 0L
         lastLockCanvasNanos = 0L
         val presentStartNanos = System.nanoTime()
@@ -120,6 +181,9 @@ class GameViewportSurfaceController {
         }
         lastLockCanvasNanos = System.nanoTime() - lockStartNanos
         try {
+            if (holder !== surfaceHolder || generation != activeGeneration) {
+                return PresentResult.InvalidSurface
+            }
             val viewWidth = holder.surfaceFrame.width()
             val viewHeight = holder.surfaceFrame.height()
             if (viewWidth <= 0 || viewHeight <= 0) {

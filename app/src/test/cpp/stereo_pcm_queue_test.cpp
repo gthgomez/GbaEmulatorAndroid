@@ -1,0 +1,117 @@
+#include "stereo_pcm_queue.h"
+
+#include <array>
+#include <atomic>
+#include <cstdlib>
+#include <iostream>
+#include <thread>
+
+namespace {
+
+void expect(bool condition, const char* description) {
+  if (!condition) {
+    std::cerr << description << '\n';
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+void test_full_queue_and_wraparound() {
+  StereoPcmQueue<4> queue;
+  constexpr std::array<std::int16_t, 10> input{1, -1, 2, -2, 3, -3, 4, -4, 5, -5};
+  std::array<std::int16_t, 8> output{};
+
+  expect(queue.dequeue(output.data(), 4).frames == 0, "empty read");
+  expect(queue.enqueue(input.data(), 5) == 4, "oversized write is bounded");
+  expect(queue.enqueue(input.data(), 1) == 0, "full queue rejects incoming frames");
+  expect(queue.dequeue(output.data(), 2).frames == 2, "partial read releases two frames");
+  expect(output[0] == 1 && output[1] == -1 && output[2] == 2 && output[3] == -2,
+         "overflow leaves queued stereo samples intact");
+  expect(queue.enqueue(input.data() + 6, 2) == 2, "new samples wrap into released slots");
+  expect(queue.available_frames() == 4, "occupancy at capacity");
+  expect(queue.dequeue(output.data(), 4).frames == 4, "full wrapped read");
+  expect(output == std::array<std::int16_t, 8>{3, -3, 4, -4, 4, -4, 5, -5},
+         "wrapped read preserves stereo order");
+  expect(queue.available_frames() == 0, "queue empty after drain");
+}
+
+void test_accelerated_starvation() {
+  StereoPcmQueue<8> queue;
+  constexpr std::array<std::int16_t, 8> input{1, -1, 2, -2, 3, -3, 4, -4};
+  std::array<std::int16_t, 8> output{};
+
+  expect(queue.enqueue(input.data(), 1) == 1, "seed one frame");
+  expect(queue.dequeue(output.data(), 4, 4.0f).frames == 0, "4x read waits for four frames");
+  expect(queue.available_frames() == 1, "starvation does not move the read cursor");
+  expect(queue.enqueue(input.data() + 2, 3) == 3, "complete four-frame input");
+  expect(queue.dequeue(output.data(), 4, 4.0f).frames == 1, "4x read emits only real data");
+  expect(output[0] == 1 && output[1] == -1 && queue.available_frames() == 0,
+         "4x read consumes exactly four stereo frames");
+}
+
+void test_fractional_rate_and_latency_limit() {
+  StereoPcmQueue<8> queue;
+  constexpr std::array<std::int16_t, 12> input{1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6};
+  std::array<std::int16_t, 4> output{};
+
+  expect(queue.enqueue(input.data(), 6) == 6, "seed fractional-rate input");
+  expect(queue.dequeue(output.data(), 1, 1.5f).frames == 1 && output[0] == 1,
+         "first fractional step advances one frame");
+  expect(queue.dequeue(output.data(), 1, 1.5f).frames == 1 && output[0] == 2,
+         "second fractional step advances two frames");
+  expect(queue.available_frames() == 3, "fractional phase survives callback boundaries");
+
+  const auto trimmed = queue.dequeue(output.data(), 2, 1.0f, 2);
+  expect(trimmed.frames == 2 && trimmed.discarded == 1 && output[0] == 5 && output[2] == 6,
+         "only the consumer discards old samples to limit latency");
+}
+
+void test_concurrent_stereo_order() {
+  StereoPcmQueue<32> queue;
+  constexpr int frame_count = 100'000;
+  std::atomic<bool> producer_done{false};
+
+  std::thread producer([&] {
+    for (int frame = 0; frame < frame_count; ++frame) {
+      const auto left = static_cast<std::int16_t>(frame % 30'000);
+      const auto right = static_cast<std::int16_t>(-left - 1);
+      const std::array<std::int16_t, 2> input{left, right};
+      while (queue.enqueue(input.data(), 1) == 0) {
+        std::this_thread::yield();
+      }
+    }
+    producer_done.store(true, std::memory_order_release);
+  });
+
+  int verified = 0;
+  while (verified < frame_count) {
+    std::array<std::int16_t, 14> output{};
+    auto result = queue.dequeue(output.data(), output.size() / 2);
+    if (result.frames == 0) {
+      if (!producer_done.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+        continue;
+      }
+      result = queue.dequeue(output.data(), output.size() / 2);
+      if (result.frames == 0) {
+        break;
+      }
+    }
+    for (std::size_t frame = 0; frame < result.frames; ++frame) {
+      const auto expected = static_cast<std::int16_t>(verified++ % 30'000);
+      expect(output[frame * 2] == expected && output[frame * 2 + 1] == -expected - 1,
+             "concurrent stereo sample is neither lost nor torn");
+    }
+  }
+  producer.join();
+  expect(verified == frame_count, "concurrent transfer checked all frames");
+}
+
+}  // namespace
+
+int main() {
+  test_full_queue_and_wraparound();
+  test_accelerated_starvation();
+  test_fractional_rate_and_latency_limit();
+  test_concurrent_stereo_order();
+  std::cout << "Stereo PCM queue tests passed\n";
+}

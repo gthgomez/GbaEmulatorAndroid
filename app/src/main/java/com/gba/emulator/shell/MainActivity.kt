@@ -1,10 +1,13 @@
 package com.gba.emulator.shell
 
+import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,13 +16,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.AndroidViewModel
 import com.gba.emulator.shell.ui.GbaEmulatorScreen
 import com.gba.emulator.shell.ui.GbaEmulatorTheme
 import com.gba.emulator.shell.ui.GameScreen
@@ -27,8 +30,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val gameplay by viewModels<GameplayViewModel>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.i("FlowframeEmu", "engine=${GbaRuntimeBridge.nativeEngineIdentity()}")
         enableEdgeToEdge()
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
@@ -46,24 +52,21 @@ class MainActivity : ComponentActivity() {
             }
 
             GbaEmulatorTheme(darkModeOverride = darkModeOverride) {
-                val session = remember { EmulatorSession() }
-                var route by remember { mutableStateOf<AppRoute>(AppRoute.Home) }
-
-                DisposableEffect(Unit) {
-                    onDispose { session.destroy() }
-                }
+                val session = gameplay.session
+                var route by gameplay.route
 
                 LaunchedEffect(Unit) {
                     val context = this@MainActivity
-                    if (BuildConfig.DEBUG && PushedRomLoader.hasPushedRom(context)) {
-                        val result = withContext(Dispatchers.IO) {
-                            PushedRomLoader.load(context)
-                        }
-                        result.onSuccess { loaded ->
-                            withContext(Dispatchers.Default) {
-                                session.loadRom(loaded)
+                    if (BuildConfig.DEBUG && session.loadedRom == null && PushedRomLoader.hasPushedRom(context)) {
+                        withContext(Dispatchers.IO) {
+                            PushedRomLoader.load(context).mapCatching { loaded ->
+                                check(session.loadRom(loaded) == GbaRuntimeBridge.RuntimeStatus.Ok)
+                                loaded
                             }
+                        }.onSuccess { loaded ->
                             route = AppRoute.Play(loaded.title)
+                        }.onFailure { error ->
+                            Log.w("FlowframeEmu", "Could not load debug ROM", error)
                         }
                     }
                 }
@@ -105,6 +108,7 @@ class MainActivity : ComponentActivity() {
                             GameScreen(
                                 session = session,
                                 romTitle = currentRoute.title,
+                                activeRoute = route == currentRoute,
                                 onExit = { route = AppRoute.Home },
                             )
                         }
@@ -114,8 +118,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private sealed interface AppRoute {
+    internal sealed interface AppRoute {
         data object Home : AppRoute
         data class Play(val title: String) : AppRoute
+    }
+}
+
+internal class GameplayViewModel(application: Application) : AndroidViewModel(application) {
+    val session = EmulatorSession(CartridgeSaveStore(application.filesDir))
+    val route = mutableStateOf<MainActivity.AppRoute>(MainActivity.AppRoute.Home)
+
+    override fun onCleared() {
+        session.destroy().onFailure { Log.w("FlowframeEmu", "Final cartridge save failed", it) }
     }
 }

@@ -1,0 +1,73 @@
+package com.gba.emulator.shell
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.nio.file.Files
+
+@RunWith(AndroidJUnit4::class)
+class NativeRuntimeTest {
+    @Test
+    fun nativeIdentityAndFrameStepAreUsable() {
+        val identity = GbaRuntimeBridge.nativeEngineIdentity()
+        assertTrue(identity, identity.matches(Regex("[0-9a-f]{40} (locked|development(-dirty)?) lock=[0-9a-f]{40}")))
+        if (identity.contains(" locked ")) assertEquals(identity.substringBefore(' '), identity.substringAfter("lock="))
+        val runtime = RuntimeSelfTest.run()
+        assertTrue(runtime.summary, runtime.passed)
+        val persistence = PersistenceSelfTest.run()
+        assertTrue(persistence.summary, persistence.passed)
+    }
+
+    @Test
+    fun rejectsWrongRomStateWithoutChangingLiveSession() = GbaRuntimeBridge.withHandle { live ->
+        val rom = SyntheticRom.buildPersistenceTestRom()
+        val other = rom.copyOf().also { it[it.lastIndex] = 0x52.toByte() }
+        val foreignState = GbaRuntimeBridge.withHandle { scratch ->
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.loadRom(scratch, other))
+            checkNotNull(GbaRuntimeBridge.encodeSaveState(scratch))
+        }
+        assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.loadRom(live, rom))
+        val originalHash = GbaRuntimeBridge.sessionStateHash(live)
+        assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.WrongRom,
+            GbaRuntimeBridge.loadSaveState(live, foreignState))
+        assertEquals(originalHash, GbaRuntimeBridge.sessionStateHash(live))
+        assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall,
+            GbaRuntimeBridge.loadSaveState(live, byteArrayOf(1)))
+        assertEquals(originalHash, GbaRuntimeBridge.sessionStateHash(live))
+    }
+
+    @Test
+    fun cartridgeSurvivesReloadSwitchAndNewNativeSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixtureDir = Files.createTempDirectory(context.cacheDir.toPath(), "save-fixture").toFile()
+        val store = CartridgeSaveStore(fixtureDir)
+        val rom = SyntheticRom.buildPersistenceTestRom()
+        fun loadable(bytes: ByteArray) = RomLoader.LoadedRom(
+            bytes, "same-display-name.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow(),
+        )
+        val first = loadable(rom)
+        val other = loadable(rom.copyOf().also { it[it.lastIndex] = 0x42.toByte() })
+        val save = ByteArray(32 * 1024) { 0x36.toByte() }
+        val session = EmulatorSession(store)
+        val reopened = EmulatorSession(store)
+        try {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(first))
+            assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok, session.importCartridgeSaveFile(save, legacyRaw = true))
+            val encoded = checkNotNull(session.exportCartridgeSaveFile()).bytes
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
+            assertArrayEquals(encoded, session.exportCartridgeSaveFile()!!.bytes)
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(other))
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
+            assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
+        } finally {
+            reopened.destroy()
+            session.destroy()
+            fixtureDir.deleteRecursively()
+        }
+    }
+}

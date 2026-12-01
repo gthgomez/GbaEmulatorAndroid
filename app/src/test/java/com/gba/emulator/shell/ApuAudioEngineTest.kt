@@ -33,9 +33,18 @@ class ApuAudioEngineTest {
         @Volatile
         var lastPlaybackRate: Float? = null
 
-        override fun startStream(): Boolean {
+        var failed = false
+        var canStart = true
+
+        override fun streamFailed() = failed
+
+        override fun startStream(steadyMusic: Boolean, rate: Float): Boolean {
             enter()
             startCalls.incrementAndGet()
+            if (!canStart) return false
+            failed = false
+            lastSteadyMusic = steadyMusic
+            lastPlaybackRate = rate
             return true
         }
 
@@ -88,13 +97,12 @@ class ApuAudioEngineTest {
     }
 
     @Test
-    fun startPrerollsSilenceAndStopTearsDownStream() {
+    fun stopTearsDownStreamAndAllowsRestart() {
         val driver = FakeDriver()
         val engine = ApuAudioEngine(driver)
 
         assertTrue(engine.start())
         assertEquals(1, driver.startCalls.get())
-        assertTrue("start() must pre-roll silence", driver.enqueueCalls.get() >= 1)
 
         engine.stop()
         assertEquals(1, driver.stopCalls.get())
@@ -163,6 +171,24 @@ class ApuAudioEngineTest {
         assertTrue(engine.start())
         assertTrue("steady music must survive a stream restart", driver.lastSteadyMusic == true)
         assertEquals(2f, driver.lastPlaybackRate!!, 0f)
+    }
+
+    @Test
+    fun failedReopenCanBeRetriedWithoutEnqueueingIntoClosedStream() {
+        val driver = FakeDriver()
+        val engine = ApuAudioEngine(driver)
+        assertTrue(engine.start())
+        driver.failed = true
+        driver.canStart = false
+        assertFalse(engine.start())
+        assertEquals(1, driver.stopCalls.get())
+        engine.enqueueBatch(ShortArray(4))
+        assertEquals(0, driver.enqueueCalls.get())
+        driver.canStart = true
+        assertTrue(engine.start())
+        assertEquals(3, driver.startCalls.get())
+        engine.enqueueBatch(ShortArray(4))
+        assertEquals(1, driver.enqueueCalls.get())
     }
 
     @Test

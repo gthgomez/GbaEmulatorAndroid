@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 
 // Oboe playback for stereo PCM16 @ 32,768 Hz (GBA APU contract).
 class GbaApuAudioOutput {
@@ -11,17 +13,36 @@ class GbaApuAudioOutput {
 
   static GbaApuAudioOutput& instance();
 
-  bool start();
-  void stop();
-  void enqueue_interleaved_pcm16(const std::int16_t* samples, std::size_t frame_count);
-  [[nodiscard]] std::size_t available_frames() const;
-  [[nodiscard]] std::uint32_t playback_underruns() const;
-  void set_steady_music_enabled(bool enabled);
-  void set_playback_rate_multiplier(float multiplier);
+  using Owner = std::uint64_t;
+
+  struct Metrics {
+    std::uint64_t stream = 0;
+    std::uint64_t queued_frames = 0;
+    std::uint64_t underrun_callbacks = 0;
+    std::uint64_t underrun_frames = 0;
+    std::uint64_t overflow_events = 0;
+    std::uint64_t dropped_frames = 0;
+    std::uint64_t trim_events = 0;
+    std::uint64_t trimmed_frames = 0;
+  };
+
+  bool start(Owner owner, bool steady_music, float playback_rate);
+  void stop(Owner owner);
+  void enqueue_interleaved_pcm16(Owner owner, const std::int16_t* samples,
+                                std::size_t frame_count);
+  [[nodiscard]] Metrics metrics(Owner owner) const;
+  [[nodiscard]] bool stream_failed(Owner owner) const;
+  void set_steady_music_enabled(Owner owner, bool enabled);
+  void set_playback_rate_multiplier(Owner owner, float multiplier);
 
  private:
-  GbaApuAudioOutput() = default;
+  GbaApuAudioOutput();
+  ~GbaApuAudioOutput();
+  void stop_locked();
+  [[nodiscard]] bool owns_stream(Owner owner) const;
 
   struct StreamHolderImpl;
-  StreamHolderImpl* holder_ = nullptr;
+  mutable std::mutex mutex_;
+  std::unique_ptr<StreamHolderImpl> holder_;
+  std::uint64_t stream_generation_ = 0;
 };

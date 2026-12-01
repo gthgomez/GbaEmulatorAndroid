@@ -20,7 +20,9 @@ object RomLoader {
         val title: String,
         val sizeBytes: Int,
         val validation: RomValidator.ValidationResult,
-    )
+    ) {
+        val sha256: String by lazy { SaveRepository.sha256Hex(bytes) }
+    }
 
     fun load(context: Context, uri: Uri): Result<LoadedRom> {
         val resolver = context.contentResolver
