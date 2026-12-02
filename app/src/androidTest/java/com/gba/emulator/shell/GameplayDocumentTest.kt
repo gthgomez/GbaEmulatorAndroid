@@ -39,15 +39,18 @@ class GameplayDocumentTest {
             valid = createDownload(validName, bitmapRom())
             launchApp()
             chooseDocument(invalidName)
-            requireNode("invalid ROM error") { it.text?.toString()?.contains("Could not load ROM") == true }
+            val invalidMessage = context.getString(R.string.status_rom_load_failed, RomValidator.ValidationError.TooSmall.message)
+            requireNode("invalid ROM size error") { it.text?.toString() == invalidMessage }
             chooseDocument(validName)
             requireNode("game title") { it.text?.toString() == "PERSISTTEST" }
             requirePresentedBars()
 
             click("2× playback") { it.contentDescription?.toString() == "Play at double speed, 2 times" }
             requireNode("fast-forward indicator") { it.text?.toString() in listOf("2×", "2x") }
-            tap("A Button") { it.contentDescription?.toString() == "A Button" }
-            tap("D-pad Up") { it.contentDescription?.toString() == "D-pad Up" }
+            tap("A Button", holdMillis = 200) { it.contentDescription?.toString() == "A Button" }
+            requirePresentedBars(first = Color.GREEN)
+            tap("D-pad Up", holdMillis = 200) { it.contentDescription?.toString() == "D-pad Up" }
+            requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
             click("Restart") { it.contentDescription?.toString() == "Restart" }
             requirePresentedBars()
 
@@ -97,7 +100,15 @@ class GameplayDocumentTest {
             }
             click("Downloads") { it.text?.toString() == "Downloads" }
         }
-        click(name) { it.text?.toString() == name }
+        tap(name) { it.text?.toString() == name }
+        // Some document providers select a row first and require a separate Open action.
+        val returnedOrConfirm = requireNode("return from the document picker") {
+            it.packageName == context.packageName ||
+                (it.isEnabled && it.text?.toString().equals("Open", ignoreCase = true))
+        }
+        if (returnedOrConfirm.packageName != context.packageName) {
+            click("confirm document selection") { it.isEnabled && it.text?.toString().equals("Open", ignoreCase = true) }
+        }
     }
 
     private fun findNode(
@@ -122,7 +133,9 @@ class GameplayDocumentTest {
     }
 
     private fun requireNode(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) =
-        checkNotNull(awaitNode(10_000, predicate)) { "Could not find $description" }
+        checkNotNull(awaitNode(10_000, predicate)) {
+            "Could not find $description in window ${automation.rootInActiveWindow?.packageName}"
+        }
 
     private fun click(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
         var node: AccessibilityNodeInfo? = requireNode(description, predicate)
@@ -130,38 +143,48 @@ class GameplayDocumentTest {
         assertTrue("Click did not reach $description", node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
     }
 
-    private fun tap(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
+    private fun tap(description: String, holdMillis: Int = 0, predicate: (AccessibilityNodeInfo) -> Boolean) {
         val bounds = Rect()
         requireNode(description, predicate).getBoundsInScreen(bounds)
         check(bounds.width() > 0 && bounds.height() > 0) { "$description has no visible bounds" }
-        automation.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}").use { }
+        val x = bounds.centerX()
+        val y = bounds.centerY()
+        val command = if (holdMillis > 0) {
+            "input swipe $x $y $x $y $holdMillis"
+        } else {
+            "input tap $x $y"
+        }
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
     }
 
-    private fun requirePresentedBars(landscape: Boolean = false) {
+    private fun requirePresentedBars(landscape: Boolean = false, first: Int = Color.RED, second: Int = Color.BLUE) {
         val deadline = SystemClock.uptimeMillis() + 12_000
         do {
             val image = automation.takeScreenshot()
             if (image != null) {
-                var red = 0
-                var blue = 0
+                var firstPixels = 0
+                var secondPixels = 0
                 if (!landscape || image.width > image.height) {
                     for (y in 0 until image.height step 2) {
                         for (x in 0 until image.width) {
                             val pixel = image.getPixel(x, y)
-                            if (Color.green(pixel) < 48) {
-                                if (Color.red(pixel) >= 200 && Color.blue(pixel) < 48) ++red
-                                if (Color.blue(pixel) >= 200 && Color.red(pixel) < 48) ++blue
-                            }
+                            if (matchesColor(pixel, first)) ++firstPixels
+                            if (matchesColor(pixel, second)) ++secondPixels
                         }
                     }
                 }
                 image.recycle()
-                if (red > 3000 && blue > 3000) return
+                if (firstPixels > 3000 && secondPixels > 3000) return
             }
             SystemClock.sleep(150)
         } while (SystemClock.uptimeMillis() < deadline)
         error("The presented surface never contained both colours of the legal Mode 3 fixture")
     }
+
+    private fun matchesColor(pixel: Int, expected: Int): Boolean =
+        kotlin.math.abs(Color.red(pixel) - Color.red(expected)) < 48 &&
+            kotlin.math.abs(Color.green(pixel) - Color.green(expected)) < 48 &&
+            kotlin.math.abs(Color.blue(pixel) - Color.blue(expected)) < 48
 
     private fun bitmapRom(): ByteArray {
         val rom = SyntheticRom.buildPersistenceTestRom()
@@ -171,7 +194,13 @@ class GameplayDocumentTest {
             0xE3A00301u, 0xE3A01B01u, 0xE2811003u, 0xE1C010B0u,
             0xE3A02406u, 0xE3A0301Fu, 0xE3A04B1Fu, 0xE3A05000u,
             0xE0C230B2u, 0xE0C240B2u, 0xE2855004u, 0xE3550B4Bu,
-            0x1AFFFFFAu, 0xE1A00000u, 0xEAFFFFFDu,
+            0x1AFFFFFAu,
+            // Poll the active-low KEYINPUT register. Latch green on A and yellow on Up.
+            0xE3A08301u, 0xE2888E13u, 0xE1D810B0u, // r8 = 0x04000130, ldrh r1, [r8]
+            0xE3110001u, 0x03A03E3Eu,              // tst A, moveq r3, #0x03E0
+            0xE3110040u, 0x03A04E3Eu, 0x0384401Fu, // tst Up, r4 = 0x03FF
+            0xE3A02406u, 0xE3A05000u, 0xEAFFFFEFu, // reset VRAM cursor/count and redraw (word 8)
+
         )
         val buffer = ByteBuffer.wrap(rom).order(ByteOrder.LITTLE_ENDIAN)
         program.forEach { buffer.putInt(it.toInt()) }
