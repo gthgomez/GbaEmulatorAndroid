@@ -11,6 +11,7 @@ class EmulationFramePacer(
     data class WakeResult(
         val slotsDue: Int,
         val wallDeltaNs: Long,
+        val discardedNs: Long,
         val behindSchedule: Boolean,
     )
 
@@ -19,14 +20,18 @@ class EmulationFramePacer(
         accumulatorNs = 0L
     }
 
+    fun nanosUntilNextSlot(nowNanos: Long): Long =
+        (GBA_FRAME_NS - accumulatorNs - (nowNanos - lastWakeNanos)).coerceAtLeast(0L)
+
     fun onWake(wakeNanos: Long): WakeResult {
         if (lastWakeNanos == UNSET_WAKE) {
             lastWakeNanos = wakeNanos
-            return WakeResult(slotsDue = 0, wallDeltaNs = 0L, behindSchedule = false)
+            return WakeResult(slotsDue = 0, wallDeltaNs = 0L, discardedNs = 0L, behindSchedule = false)
         }
-        val deltaNs = (wakeNanos - lastWakeNanos).coerceAtMost(GBA_FRAME_NS * MAX_CATCHUP_SLOTS)
+        val deltaNs = (wakeNanos - lastWakeNanos).coerceAtLeast(0L)
+        val admittedNs = deltaNs.coerceAtMost(GBA_FRAME_NS * MAX_CATCHUP_SLOTS)
         lastWakeNanos = wakeNanos
-        accumulatorNs += deltaNs
+        accumulatorNs += admittedNs
 
         var slotsDue = 0
         while (accumulatorNs >= GBA_FRAME_NS) {
@@ -36,14 +41,16 @@ class EmulationFramePacer(
         return WakeResult(
             slotsDue = slotsDue,
             wallDeltaNs = deltaNs,
+            discardedNs = deltaNs - admittedNs,
             behindSchedule = slotsDue > 1,
         )
     }
 
     companion object {
-        const val GBA_FRAME_NS = 16_742_756L // ~16.74 ms (1_000_000_000 ns / 59.727 fps)
-        const val TARGET_FPS = 59.727
         const val CYCLES_PER_FRAME = 280_896L
+        private const val CLOCK_HZ = 16_777_216L
+        const val GBA_FRAME_NS = (CYCLES_PER_FRAME * 1_000_000_000L + CLOCK_HZ / 2) / CLOCK_HZ
+        const val TARGET_FPS = 16_777_216.0 / CYCLES_PER_FRAME
         private const val MAX_CATCHUP_SLOTS = 4L
         private const val UNSET_WAKE = -1L
     }

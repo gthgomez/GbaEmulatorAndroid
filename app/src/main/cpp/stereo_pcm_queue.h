@@ -1,0 +1,106 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+// One producer and one consumer. Neither cursor is reset while a callback can use it.
+template <std::size_t CapacityFrames>
+class StereoPcmQueue {
+ public:
+  static constexpr std::size_t kChannels = 2;
+  static constexpr float kMaxPlaybackRate = 8.0f;
+
+  struct ReadResult {
+    std::size_t frames;
+    std::size_t discarded;
+  };
+
+  // Called by the producer or while producer calls are serialized externally.
+  [[nodiscard]] std::size_t available_frames() const {
+    const auto write = write_pos_.load(std::memory_order_relaxed);
+    const auto read = read_pos_.load(std::memory_order_acquire);
+    return write - read;
+  }
+
+  // Accept only the prefix that fits. The consumer may still be reading any older slot.
+  [[nodiscard]] std::size_t enqueue(const std::int16_t* samples, std::size_t frames) {
+    if (samples == nullptr || frames == 0) {
+      return 0;
+    }
+
+    const auto write = write_pos_.load(std::memory_order_relaxed);
+    const auto read = read_pos_.load(std::memory_order_acquire);
+    const auto count = std::min(frames, CapacityFrames - (write - read));
+    const auto slot = write % CapacityFrames;
+    const auto first = std::min(count, CapacityFrames - slot);
+    std::memcpy(samples_.data() + slot * kChannels, samples, sample_bytes(first));
+    if (first < count) {
+      std::memcpy(samples_.data(), samples + first * kChannels, sample_bytes(count - first));
+    }
+    write_pos_.store(write + count, std::memory_order_release);
+    return count;
+  }
+
+  // Only the callback can trim old samples, preserving ownership of the read cursor.
+  [[nodiscard]] ReadResult dequeue(std::int16_t* output, std::size_t frames,
+                                   float rate = 1.0f,
+                                   std::size_t max_backlog = CapacityFrames) {
+    if (output == nullptr || frames == 0) {
+      return {0, 0};
+    }
+
+    const auto write = write_pos_.load(std::memory_order_acquire);
+    auto read = read_pos_.load(std::memory_order_relaxed);
+    const auto backlog = write - read;
+    const auto discarded = backlog - std::min(backlog, std::max(max_backlog, frames));
+    read += discarded;
+    rate = rate >= 1.0f ? std::min(rate, kMaxPlaybackRate) : 1.0f;
+
+    if (rate == 1.0f) {
+      const auto count = std::min(frames, write - read);
+      const auto slot = read % CapacityFrames;
+      const auto first = std::min(count, CapacityFrames - slot);
+      std::memcpy(output, samples_.data() + slot * kChannels, sample_bytes(first));
+      if (first < count) {
+        std::memcpy(output + first * kChannels, samples_.data(), sample_bytes(count - first));
+      }
+      read_pos_.store(read + count, std::memory_order_release);
+      return {count, discarded};
+    }
+
+    std::size_t produced = 0;
+    while (produced < frames) {
+      const float phase = read_phase_ + rate;
+      const auto advance = static_cast<std::size_t>(phase);
+      if (write - read < advance) {
+        break;
+      }
+      const auto slot = (read % CapacityFrames) * kChannels;
+      output[produced * kChannels] = samples_[slot];
+      output[produced * kChannels + 1] = samples_[slot + 1];
+      ++produced;
+      read += advance;
+      read_phase_ = phase - static_cast<float>(advance);
+    }
+    read_pos_.store(read, std::memory_order_release);
+    return {produced, discarded};
+  }
+
+ private:
+  // A power-of-two capacity keeps slot indices continuous when counters wrap.
+  static_assert(CapacityFrames > 0 && (CapacityFrames & (CapacityFrames - 1)) == 0);
+  static_assert(std::atomic<std::size_t>::is_always_lock_free);
+
+  static constexpr std::size_t sample_bytes(std::size_t frames) {
+    return frames * kChannels * sizeof(std::int16_t);
+  }
+
+  std::array<std::int16_t, CapacityFrames * kChannels> samples_{};
+  alignas(64) std::atomic<std::size_t> read_pos_{0};
+  float read_phase_ = 0.0f;
+  alignas(64) std::atomic<std::size_t> write_pos_{0};
+};

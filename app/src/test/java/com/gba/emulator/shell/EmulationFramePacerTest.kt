@@ -45,7 +45,8 @@ class EmulationFramePacerTest {
         val wake = pacer.onWake(EmulationFramePacer.GBA_FRAME_NS * 1000L)
         assertEquals(4, wake.slotsDue)
         assertTrue(wake.behindSchedule)
-        assertEquals(EmulationFramePacer.GBA_FRAME_NS * 4L, wake.wallDeltaNs)
+        assertEquals(EmulationFramePacer.GBA_FRAME_NS * 1000L, wake.wallDeltaNs)
+        assertEquals(EmulationFramePacer.GBA_FRAME_NS * 996L, wake.discardedNs)
     }
 
     @Test

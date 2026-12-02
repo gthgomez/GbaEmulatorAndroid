@@ -115,6 +115,11 @@ class PlaytestDataLogger(private val context: Context) {
         }
     }
 
+    fun close() {
+        stopSession()
+        executor.shutdown()
+    }
+
     companion object {
         private const val FLUSH_THRESHOLD = 300 // Flush batch every ~5 seconds of 60fps play
 

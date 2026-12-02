@@ -1,4 +1,7 @@
+#include "gba_engine_identity.h"
+#include <android/log.h>
 #include <jni.h>
+#include <pthread.h>
 
 #include "apu_audio_oboe.h"
 
@@ -11,11 +14,59 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
+#include <utility>
 #include <vector>
 
 namespace {
 
 constexpr jint kBridgeStatusInvalid = static_cast<jint>(gba::core::AndroidBridgeStatus::invalid_argument);
+constexpr jint kStateWorkerFailed = 102;
+
+// Legacy engine snapshots can use over 1 MiB of nested C++ stack space.
+// Run the codec on a bounded native stack while the calling I/O operation
+// retains ownership of the session. JNI objects stay on the calling thread.
+template <typename Work>
+bool run_state_codec(Work work) {
+  struct Request {
+    Work work;
+    bool completed = false;
+  };
+  Request request{std::move(work)};
+  const auto execute = [](void* raw) -> void* {
+    auto& task = *static_cast<Request*>(raw);
+    try {
+      task.work();
+      task.completed = true;
+    } catch (const std::exception& failure) {
+      __android_log_print(ANDROID_LOG_ERROR, "GbaSaveState", "%s", failure.what());
+    } catch (...) {
+      __android_log_write(ANDROID_LOG_ERROR, "GbaSaveState", "Unknown state codec error");
+    }
+    return nullptr;
+  };
+
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes) != 0) {
+    return false;
+  }
+  constexpr std::size_t kStateStackBytes = 4 * 1024 * 1024;
+  pthread_t worker;
+  int error = pthread_attr_setstacksize(&attributes, kStateStackBytes);
+  if (error == 0) {
+    error = pthread_create(&worker, &attributes, execute, &request);
+  }
+  pthread_attr_destroy(&attributes);
+  if (error != 0) {
+    __android_log_print(ANDROID_LOG_ERROR, "GbaSaveState", "Unable to start state worker: %d", error);
+    return false;
+  }
+  // Only this caller joins the worker, which owns references until it exits.
+  if (pthread_join(worker, nullptr) != 0) {
+    std::terminate();
+  }
+  return request.completed;
+}
 
 jint bridge_status_to_java(gba::core::AndroidBridgeStatus status) {
   return static_cast<jint>(status);
@@ -48,9 +99,30 @@ gba::core::AndroidRuntime* as_runtime(jlong handle) {
   return reinterpret_cast<gba::core::AndroidRuntime*>(handle);
 }
 
+constexpr std::uint16_t to_rgb565(std::uint16_t gba_color) {
+  const auto red = gba_color & 0x1FU;
+  const auto green = (gba_color >> 5U) & 0x1FU;
+  const auto blue = (gba_color >> 10U) & 0x1FU;
+  const auto green6 = (green << 1U) | (green >> 4U);
+  return static_cast<std::uint16_t>((red << 11U) | (green6 << 5U) | blue);
+}
+
+static_assert(to_rgb565(0x0000) == 0x0000);
+static_assert(to_rgb565(0x001F) == 0xF800);
+static_assert(to_rgb565(0x03E0) == 0x07E0);
+static_assert(to_rgb565(0x7C00) == 0x001F);
+static_assert(to_rgb565(0x7FFF) == 0xFFFF);
+static_assert(to_rgb565(0x1234) == 0xA464);
+
 }  // namespace
 
 // --- GbaCoreBridge (android_core_bridge C API) ---
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeEngineIdentity(JNIEnv* env, jobject) {
+  return env->NewStringUTF(GBA_ENGINE_REVISION " " GBA_ENGINE_QUALIFICATION
+                          " lock=" GBA_ENGINE_LOCKED_REVISION);
+}
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_gba_emulator_shell_GbaCoreBridge_nativeCreate(JNIEnv*, jclass) {
@@ -191,23 +263,14 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSeedDemoEnvironment(JNIEnv*, 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeStepFrame(JNIEnv* env, jclass, jlong handle,
                                                              jint max_steps) {
-  jlongArray result = env->NewLongArray(10);
+  constexpr jsize kFields = 11;
+  jlongArray result = env->NewLongArray(kFields);
   if (result == nullptr) {
     return nullptr;
   }
-  jlong values[10] = {
-      runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument),
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-  };
-  if (handle != 0) {
+  jlong values[kFields] = {
+      runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument)};
+  if (handle != 0 && max_steps > 0) {
     const gba::core::AndroidRuntimeFrameResult frame =
         as_runtime(handle)->step_frame(static_cast<std::uint32_t>(max_steps));
     values[0] = runtime_status_to_java(frame.status);
@@ -220,8 +283,9 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeStepFrame(JNIEnv* env, jclass
     values[7] = static_cast<jlong>(frame.run.unsupported_steps);
     values[8] = static_cast<jlong>(frame.run.final_pc);
     values[9] = static_cast<jlong>(frame.scheduler_cycles_delta);
+    values[10] = frame.frame_complete ? 1 : 0;
   }
-  env->SetLongArrayRegion(result, 0, 10, values);
+  env->SetLongArrayRegion(result, 0, kFields, values);
   return result;
 }
 
@@ -250,7 +314,7 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeGetVideoDiagnostics(JNIEnv* e
     values[1] = diagnostics.forced_blank ? 1LL : 0LL;
     values[2] = static_cast<jlong>(diagnostics.bg_enabled_mask);
     values[3] = static_cast<jlong>(diagnostics.non_zero_pixel_count);
-    values[4] = static_cast<jlong>(diagnostics.sample_rgb565);
+    values[4] = to_rgb565(diagnostics.sample_rgb565);
     values[5] = static_cast<jlong>(diagnostics.unique_color_count);
     values[6] = static_cast<jlong>(diagnostics.dominant_color_ratio * 1000000.0F);
     values[7] = static_cast<jlong>(diagnostics.framebuffer_crc32);
@@ -272,8 +336,14 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeCopyFramebuffer(JNIEnv* env, 
   if (env->GetArrayLength(out_pixels) != expected) {
     return;
   }
-  env->SetShortArrayRegion(out_pixels, 0, expected,
-                           reinterpret_cast<const jshort*>(framebuffer.data()));
+  jshort* pixels = env->GetShortArrayElements(out_pixels, nullptr);
+  if (pixels == nullptr) {
+    return;
+  }
+  for (jsize i = 0; i < expected; ++i) {
+    pixels[i] = static_cast<jshort>(to_rgb565(framebuffer[static_cast<std::size_t>(i)]));
+  }
+  env->ReleaseShortArrayElements(out_pixels, pixels, 0);
 }
 
 // --- Audio (Agent 3): drain last APU batch + Oboe playback ---
@@ -289,75 +359,103 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeDrainAudioBatch(JNIEnv* env, 
       as_runtime(handle)->last_audio_batch();
   const jsize frame_count = static_cast<jsize>(batch.size());
   const jsize array_length = frame_count * 2;
-  const jsize target_length = env->GetArrayLength(out_audio);
-  const jsize copy_length = std::min<jsize>(array_length, target_length);
-  if (copy_length <= 0) {
+  if (array_length == 0) {
     return 0;
+  }
+  if (env->GetArrayLength(out_audio) < array_length) {
+    return -1;
   }
   jshort* elements = env->GetShortArrayElements(out_audio, nullptr);
   if (elements == nullptr) {
     return 0;
   }
-  for (jsize i = 0; i < copy_length / 2; ++i) {
+  for (jsize i = 0; i < frame_count; ++i) {
     const gba::core::ApuMixedSample& sample = batch[static_cast<std::size_t>(i)];
     elements[i * 2] = static_cast<jshort>(sample.left);
     elements[i * 2 + 1] = static_cast<jshort>(sample.right);
   }
   env->ReleaseShortArrayElements(out_audio, elements, 0);
-  return copy_length;
+  return array_length;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativeStart(JNIEnv*, jclass) {
-  return GbaApuAudioOutput::instance().start() ? JNI_TRUE : JNI_FALSE;
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeStart(JNIEnv*, jobject, jlong owner,
+                                                      jboolean steady, jfloat rate) {
+  return GbaApuAudioOutput::instance().start(owner, steady == JNI_TRUE, rate)
+             ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeStreamFailed(JNIEnv*, jobject, jlong owner) {
+  return GbaApuAudioOutput::instance().stream_failed(owner) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativeStop(JNIEnv*, jclass) {
-  GbaApuAudioOutput::instance().stop();
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeStop(JNIEnv*, jobject, jlong owner) {
+  GbaApuAudioOutput::instance().stop(owner);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativeEnqueueBatch(JNIEnv* env, jclass,
-                                                              jshortArray pcm_interleaved,
-                                                              jint size) {
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeEnqueueBatch(JNIEnv* env, jobject, jlong owner,
+                                                            jshortArray pcm_interleaved,
+                                                            jint size) {
   if (pcm_interleaved == nullptr || size <= 0) {
-    return;
+    return JNI_FALSE;
   }
   const jsize length = std::min<jsize>(env->GetArrayLength(pcm_interleaved), size);
   if (length <= 0 || (length % 2) != 0) {
-    return;
+    return JNI_FALSE;
   }
   jshort* elements = env->GetShortArrayElements(pcm_interleaved, nullptr);
   if (elements == nullptr) {
-    return;
+    return JNI_FALSE;
   }
   const std::size_t frame_count = static_cast<std::size_t>(length / 2);
-  GbaApuAudioOutput::instance().enqueue_interleaved_pcm16(
-      reinterpret_cast<const std::int16_t*>(elements), frame_count);
+  const bool queued = GbaApuAudioOutput::instance().enqueue_interleaved_pcm16(
+      owner, reinterpret_cast<const std::int16_t*>(elements), frame_count);
   env->ReleaseShortArrayElements(pcm_interleaved, elements, JNI_ABORT);
+  return queued ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativeAvailableFrames(JNIEnv*, jclass) {
-  return static_cast<jint>(GbaApuAudioOutput::instance().available_frames());
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeAvailableFrames(JNIEnv*, jobject, jlong owner) {
+  return static_cast<jint>(GbaApuAudioOutput::instance().metrics(owner).queued_frames);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativeSetSteadyMusicEnabled(JNIEnv*, jclass,
-                                                                         jboolean enabled) {
-  GbaApuAudioOutput::instance().set_steady_music_enabled(enabled == JNI_TRUE);
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeSetSteadyMusicEnabled(JNIEnv*, jobject,
+                                                                      jlong owner,
+                                                                      jboolean enabled) {
+  GbaApuAudioOutput::instance().set_steady_music_enabled(owner, enabled == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativeSetPlaybackRateMultiplier(JNIEnv*, jclass,
-                                                                           jfloat multiplier) {
-  GbaApuAudioOutput::instance().set_playback_rate_multiplier(multiplier);
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeSetPlaybackRateMultiplier(JNIEnv*, jobject,
+                                                                          jlong owner,
+                                                                          jfloat multiplier) {
+  GbaApuAudioOutput::instance().set_playback_rate_multiplier(owner, multiplier);
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_gba_emulator_shell_ApuAudioEngine_nativePlaybackUnderruns(JNIEnv*, jclass) {
-  return static_cast<jint>(GbaApuAudioOutput::instance().playback_underruns());
+Java_com_gba_emulator_shell_ApuAudioEngine_nativePlaybackUnderruns(JNIEnv*, jobject, jlong owner) {
+  return static_cast<jint>(GbaApuAudioOutput::instance().metrics(owner).underrun_callbacks);
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_gba_emulator_shell_ApuAudioEngine_nativeMetrics(JNIEnv* env, jobject, jlong owner) {
+  constexpr jsize kFields = 8;
+  jlongArray result = env->NewLongArray(kFields);
+  if (result == nullptr) {
+    return nullptr;
+  }
+  const auto stats = GbaApuAudioOutput::instance().metrics(owner);
+  const jlong values[kFields] = {
+      static_cast<jlong>(stats.stream), static_cast<jlong>(stats.queued_frames),
+      static_cast<jlong>(stats.underrun_callbacks), static_cast<jlong>(stats.underrun_frames),
+      static_cast<jlong>(stats.overflow_events), static_cast<jlong>(stats.dropped_frames),
+      static_cast<jlong>(stats.trim_events), static_cast<jlong>(stats.trimmed_frames)};
+  env->SetLongArrayRegion(result, 0, kFields, values);
+  return result;
 }
 
 // --- GbaRuntimeBridge persistence (cartridge save + save states) ---
@@ -446,9 +544,37 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSaveState(JNIEnv* env, jclass
   if (handle == 0) {
     return nullptr;
   }
-  return vector_to_jbyte_array(env,
-                             gba::core::SaveStateCodec::encode(as_runtime(handle)->session()));
+  std::vector<std::uint8_t> bytes;
+  if (!run_state_codec([&] {
+        bytes = gba::core::SaveStateCodec::encode(as_runtime(handle)->session());
+      })) {
+    return nullptr;
+  }
+  return vector_to_jbyte_array(env, bytes);
 }
+
+namespace {
+
+jint restore_checked_state(gba::core::CoreSession& live, const std::vector<std::uint8_t>& bytes) {
+  const auto scratch = std::make_unique<gba::core::CoreSession>();
+  const auto decoded = gba::core::SaveStateCodec::decode_into(*scratch, bytes);
+  if (decoded.status != gba::core::SaveStateDecodeStatus::ok) {
+    return static_cast<jint>(decoded.status);
+  }
+  // The native state contains the original ROM and save protocol. Validate
+  // both before changing the active session, including for older state files.
+  if (!live.memory().has_game_pak_rom() ||
+      scratch->memory().export_game_pak_rom() != live.memory().export_game_pak_rom()) {
+    return 100;
+  }
+  if (scratch->memory().game_pak_save_type() != live.memory().game_pak_save_type()) {
+    return 101;
+  }
+  live.load_state(scratch->save_state());
+  return static_cast<jint>(decoded.status);
+}
+
+}  // namespace
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadState(JNIEnv* env, jclass, jlong handle,
@@ -460,9 +586,11 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadState(JNIEnv* env, jclass
   if (!jbyte_array_to_vector(env, state_bytes, bytes)) {
     return static_cast<jint>(gba::core::SaveStateDecodeStatus::corrupt_payload);
   }
-  const gba::core::SaveStateDecodeResult result =
-      gba::core::SaveStateCodec::decode_into(as_runtime(handle)->session(), bytes);
-  return static_cast<jint>(result.status);
+  jint result = kStateWorkerFailed;
+  if (!run_state_codec([&] { result = restore_checked_state(as_runtime(handle)->session(), bytes); })) {
+    return kStateWorkerFailed;
+  }
+  return result;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -482,8 +610,9 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeGetCartridgeMetadata(JNIEnv* 
   }
   const gba::core::MemoryBus& memory = as_runtime(handle)->session().memory();
   const std::optional<gba::core::CartridgeHeader> header = memory.game_pak_header();
-  const std::optional<gba::core::GamePakSaveType> save_type =
-      memory.detect_game_pak_save_type();
+  const auto save_type = memory.has_game_pak_save()
+                             ? std::optional(memory.game_pak_save_type())
+                             : memory.detect_game_pak_save_type();
 
   jclass string_class = env->FindClass("java/lang/String");
   if (string_class == nullptr) {

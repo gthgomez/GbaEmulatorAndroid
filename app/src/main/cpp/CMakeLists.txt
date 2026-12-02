@@ -8,113 +8,106 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # libc++_shared and other shared deps inherit the same LOAD segment alignment.
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384")
 
-# Core resolution order (GA01): the pinned checkout produced by
-# tools/bootstrap-core.py is the qualified source; everything else is an
-# explicit development override and is marked NOT QUALIFIED.
-#
-# 1. GBA_EMULATOR_ROOT env var (set by CI from tools/bootstrap-core.py output,
-#    or by a developer).
-# 2. Repo-local bootstrapped dependency dir: <repo>/deps/GBA_Emulator
-#    (created by `python tools/bootstrap-core.py`, gitignored).
-# 3. Sibling repo layout (C:\Workspace\Project_Android: app/src/main/cpp ->
-#    ../../../../../GBA_Emulator) — development override, NOT QUALIFIED.
 set(GBA_CORE_LOCK "${CMAKE_CURRENT_LIST_DIR}/../../../../core.lock.json")
+set(GBA_CORE_BOOTSTRAP "${CMAKE_CURRENT_LIST_DIR}/../../../../tools/bootstrap-core.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GBA_CORE_LOCK}" "${GBA_CORE_BOOTSTRAP}")
 
-# Read the locked commit from core.lock.json (single source of the pin).
-set(GBA_CORE_LOCKED_COMMIT "")
-if(EXISTS "${GBA_CORE_LOCK}")
-    file(READ "${GBA_CORE_LOCK}" GBA_CORE_LOCK_TEXT)
-    string(REGEX MATCH "\"commit\"[ \t]*:[ \t]*\"([0-9a-f]+)\"" _m "${GBA_CORE_LOCK_TEXT}")
-    if(CMAKE_MATCH_1)
-        set(GBA_CORE_LOCKED_COMMIT "${CMAKE_MATCH_1}")
-    endif()
-endif()
-
-function(gba_check_lock_commit core_root qualifier)
-    if(GBA_CORE_LOCKED_COMMIT STREQUAL "")
-        message(FATAL_ERROR "core.lock.json missing or unreadable at ${GBA_CORE_LOCK}; cannot qualify the core pin")
-    endif()
-    set(_marker "${core_root}/.core-lock-verified")
-    if(NOT EXISTS "${_marker}")
-        message(FATAL_ERROR
-            "${qualifier} core at ${core_root} has no lock verification marker "
-            "(${_marker}). Run `python tools/bootstrap-core.py` to produce a "
-            "qualified core checkout, or set GBA_CORE_OVERRIDE for an "
-            "unqualified development build.")
-    endif()
-    file(READ "${_marker}" _marker_commit)
-    string(STRIP "${_marker_commit}" _marker_commit)
-    if(NOT _marker_commit STREQUAL GBA_CORE_LOCKED_COMMIT)
-        message(FATAL_ERROR
-            "core at ${core_root} was verified at commit ${_marker_commit} but "
-            "core.lock.json pins ${GBA_CORE_LOCKED_COMMIT}. Re-run "
-            "`python tools/bootstrap-core.py` after the lock changes; refusing "
-            "a qualified build against a different core revision.")
-    endif()
-endfunction()
-
-set(GBA_CORE_QUALIFIED FALSE)
-if(DEFINED ENV{GBA_EMULATOR_ROOT})
-    set(GBA_EMULATOR_ROOT "$ENV{GBA_EMULATOR_ROOT}")
-    if(DEFINED ENV{GBA_CORE_OVERRIDE})
-        message(WARNING
-            "GBA_EMULATOR_ROOT=${GBA_EMULATOR_ROOT} is a development override "
-            "(GBA_CORE_OVERRIDE set): core pin is NOT QUALIFIED against core.lock.json.")
+# Gradle supplies explicit cache inputs so changing the core path or mode also
+# invalidates an existing externalNativeBuild configuration.
+if(NOT DEFINED GBA_CORE_ROOT)
+    if(DEFINED ENV{GBA_CORE_OVERRIDE} AND NOT "$ENV{GBA_CORE_OVERRIDE}" STREQUAL "")
+        set(GBA_CORE_ROOT "$ENV{GBA_CORE_OVERRIDE}")
+        set(GBA_CORE_DEVELOPMENT ON)
+    elseif(DEFINED ENV{GBA_EMULATOR_ROOT} AND NOT "$ENV{GBA_EMULATOR_ROOT}" STREQUAL "")
+        set(GBA_CORE_ROOT "$ENV{GBA_EMULATOR_ROOT}")
+    elseif(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../../deps/GBA_Emulator/.git")
+        set(GBA_CORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../deps/GBA_Emulator")
     else()
-        gba_check_lock_commit("${GBA_EMULATOR_ROOT}" "GBA_EMULATOR_ROOT")
-        set(GBA_CORE_QUALIFIED TRUE)
+        set(GBA_CORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../../GBA_Emulator")
+        set(GBA_CORE_DEVELOPMENT ON)
     endif()
-elseif(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../../deps/GBA_Emulator/.git")
-    set(GBA_EMULATOR_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../deps/GBA_Emulator")
-    gba_check_lock_commit("${GBA_EMULATOR_ROOT}" "Bootstrapped dependency dir")
-    set(GBA_CORE_QUALIFIED TRUE)
+endif()
+get_filename_component(GBA_CORE_ROOT "${GBA_CORE_ROOT}" REALPATH)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(GBA_IDENTITY_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gba_engine_identity.h")
+set(GBA_VERIFY_CORE
+    "${Python3_EXECUTABLE}" "${GBA_CORE_BOOTSTRAP}" --build-identity
+    --lock "${GBA_CORE_LOCK}" --dest "${GBA_CORE_ROOT}"
+    --identity-header "${GBA_IDENTITY_HEADER}"
+)
+if(GBA_CORE_DEVELOPMENT)
+    list(APPEND GBA_VERIFY_CORE --development)
+    set(GBA_BUILD_CORE_ROOT "${GBA_CORE_ROOT}")
 else()
-    set(GBA_EMULATOR_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../../GBA_Emulator")
-    message(WARNING
-        "Using sibling core ${GBA_EMULATOR_ROOT} as a development override; "
-        "it is NOT QUALIFIED against core.lock.json. Run "
-        "`python tools/bootstrap-core.py` for a qualified, lock-verified core.")
+    file(READ "${GBA_CORE_LOCK}" lock_json)
+    string(JSON locked_revision GET "${lock_json}" core commit)
+    set(GBA_BUILD_CORE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/core-${locked_revision}")
+    list(APPEND GBA_VERIFY_CORE --snapshot-dir "${GBA_BUILD_CORE_ROOT}")
+endif()
+execute_process(COMMAND ${GBA_VERIFY_CORE} RESULT_VARIABLE result
+    OUTPUT_VARIABLE identity ERROR_VARIABLE detail OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "Core dependency verification failed:\n${detail}")
+endif()
+message(STATUS "GBA core: ${GBA_CORE_ROOT} ${identity}")
+if(GBA_CORE_DEVELOPMENT)
+    message(WARNING "GBA core development override is NOT QUALIFIED")
 endif()
 
-message(STATUS "GBA core root: ${GBA_EMULATOR_ROOT} (qualified=${GBA_CORE_QUALIFIED})")
-set(GBA_CORE_DIR "${GBA_EMULATOR_ROOT}/src/core")
-set(GBA_INCLUDE_DIR "${GBA_EMULATOR_ROOT}/include")
-
-if(NOT EXISTS "${GBA_EMULATOR_ROOT}/include/gba/core/android_core_bridge.hpp")
-    message(FATAL_ERROR "GBA_Emulator core not found at ${GBA_EMULATOR_ROOT}")
-endif()
-
-set(GBA_CORE_SOURCES
-    ${GBA_CORE_DIR}/android_core_bridge.cpp
-    ${GBA_CORE_DIR}/android_runtime.cpp
-    ${GBA_CORE_DIR}/arm7tdmi.cpp
-    ${GBA_CORE_DIR}/apu.cpp
-    ${GBA_CORE_DIR}/bios.cpp
-    ${GBA_CORE_DIR}/core_scheduler.cpp
-    ${GBA_CORE_DIR}/core_session.cpp
-    ${GBA_CORE_DIR}/dma_controller.cpp
-    ${GBA_CORE_DIR}/interrupt_controller.cpp
-    ${GBA_CORE_DIR}/io_registers.cpp
-    ${GBA_CORE_DIR}/keypad.cpp
-    ${GBA_CORE_DIR}/memory_bus.cpp
-    ${GBA_CORE_DIR}/ppu_background.cpp
-    ${GBA_CORE_DIR}/ppu_renderer.cpp
-    ${GBA_CORE_DIR}/ppu_sprites.cpp
-    ${GBA_CORE_DIR}/ppu_timing.cpp
-    ${GBA_CORE_DIR}/save_state_codec.cpp
-    ${GBA_CORE_DIR}/timers.cpp
-    ${GBA_CORE_DIR}/wait_state_control.cpp
+# Recheck on every native build, including builds reusing the CMake cache.
+add_custom_target(gba_verify_core
+    COMMAND ${GBA_VERIFY_CORE}
+    BYPRODUCTS "${GBA_IDENTITY_HEADER}"
+    VERBATIM
 )
 
+set(GBA_CORE_DIR "${GBA_BUILD_CORE_ROOT}/src/core")
+set(GBA_INCLUDE_DIR "${GBA_BUILD_CORE_ROOT}/include")
+set(GBA_CORE_MANIFEST "${GBA_BUILD_CORE_ROOT}/cmake/GbaCoreSources.cmake")
+if(EXISTS "${GBA_CORE_MANIFEST}")
+    include("${GBA_CORE_MANIFEST}")
+else()
+    # Compatibility for the historical ed73298 pin and pre-manifest dev builds.
+    set(GBA_CORE_RUNTIME_SOURCES
+        ${GBA_CORE_DIR}/android_core_bridge.cpp
+        ${GBA_CORE_DIR}/android_runtime.cpp
+        ${GBA_CORE_DIR}/arm7tdmi.cpp
+        ${GBA_CORE_DIR}/apu.cpp
+        ${GBA_CORE_DIR}/bios.cpp
+        ${GBA_CORE_DIR}/core_scheduler.cpp
+        ${GBA_CORE_DIR}/core_session.cpp
+        ${GBA_CORE_DIR}/dma_controller.cpp
+        ${GBA_CORE_DIR}/interrupt_controller.cpp
+        ${GBA_CORE_DIR}/io_registers.cpp
+        ${GBA_CORE_DIR}/keypad.cpp
+        ${GBA_CORE_DIR}/memory_bus.cpp
+        ${GBA_CORE_DIR}/ppu_background.cpp
+        ${GBA_CORE_DIR}/ppu_renderer.cpp
+        ${GBA_CORE_DIR}/ppu_sprites.cpp
+        ${GBA_CORE_DIR}/ppu_timing.cpp
+        ${GBA_CORE_DIR}/save_state_codec.cpp
+        ${GBA_CORE_DIR}/timers.cpp
+        ${GBA_CORE_DIR}/wait_state_control.cpp
+    )
+endif()
+
 find_package(oboe REQUIRED CONFIG)
+
+if(NOT GBA_CORE_RUNTIME_SOURCES)
+    message(FATAL_ERROR "The selected core provides no runtime source files")
+endif()
 
 add_library(gbaemulator SHARED
     apu_audio_oboe.cpp
     gba_jni.cpp
-    ${GBA_CORE_SOURCES}
+    ${GBA_CORE_RUNTIME_SOURCES}
 )
 
+add_dependencies(gbaemulator gba_verify_core)
+
 target_include_directories(gbaemulator PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${GBA_INCLUDE_DIR}
     ${CMAKE_CURRENT_LIST_DIR}
 )

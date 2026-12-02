@@ -1,91 +1,69 @@
 package com.gba.emulator.shell
 
-import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
-import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.security.MessageDigest
 
-/**
- * SAF read/write helpers for cartridge saves and save-state blobs.
- * Writes use backup-before-overwrite per controlled-beta rollback guidance.
- */
-object SaveRepository {
-    fun readAllBytes(context: Context, uri: Uri): Result<ByteArray> {
+/** SAF import/export and recovery storage for explicit document transfers. */
+internal object SaveRepository {
+    enum class Kind(val maxBytes: Int) {
+        Cartridge(CartridgeSaveFile.MAX_BYTES),
+        State(RomLoader.MAX_ROM_BYTES + 2 * 1024 * 1024),
+    }
+
+    private val documentLock = Any()
+
+    fun read(context: Context, uri: Uri, kind: Kind): Result<ByteArray> = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { it.readSaveBytes(kind.maxBytes) }
+            ?: throw IOException("Could not open save document for reading")
+    }
+
+    fun writeBytesWithBackup(
+        context: Context,
+        uri: Uri,
+        data: ByteArray,
+        romSha256: String,
+        kind: Kind,
+    ): Result<Unit> = runCatching {
+        require(data.isNotEmpty() && data.size <= kind.maxBytes) { "Invalid save export length" }
+        require(romSha256.matches(Regex("[0-9a-f]{64}")))
         val resolver = context.contentResolver
-        return try {
-            resolver.openInputStream(uri)?.use { input ->
-                Result.success(input.readBytes())
-            } ?: Result.failure(IOException("Could not open $uri"))
-        } catch (ex: IOException) {
-            Result.failure(ex)
-        } catch (ex: SecurityException) {
-            Result.failure(IOException("Permission denied reading $uri", ex))
+        val recovery = SaveRecoveryCatalog(context.filesDir).directory(
+            romSha256, kind.name, sha256Hex(uri.toString().toByteArray(Charsets.UTF_8)),
+        )
+        synchronized(documentLock) {
+            writeRecoverableDocument(
+                recovery,
+                data,
+                read = { read(context, uri, kind).getOrThrow() },
+                write = { bytes ->
+                    resolver.openOutputStream(uri, "wt")?.use { output ->
+                        output.write(bytes)
+                        output.flush()
+                    } ?: throw IOException("Could not open save document for writing")
+                },
+            )
         }
+        Unit
     }
 
-    /**
-     * Writes [data] to [uri]. If the target already has content, a copy is stored under
-     * [Context.cacheDir] before overwrite (best-effort; does not delete the primary file on failure).
-     */
-    fun writeBytesWithBackup(context: Context, uri: Uri, data: ByteArray): Result<File?> {
-        val resolver = context.contentResolver
-        return try {
-            val backupFile = readAllBytes(context, uri).getOrNull()?.let { existing ->
-                if (existing.isEmpty()) {
-                    null
-                } else {
-                    val displayName = queryDisplayName(resolver, uri) ?: "save.bin"
-                    val backup = File(
-                        context.cacheDir,
-                        backupFileName(displayName),
-                    )
-                    backup.writeBytes(existing)
-                    backup
-                }
-            }
-            resolver.openOutputStream(uri, "wt")?.use { output ->
-                output.write(data)
-            } ?: return Result.failure(IOException("Could not open $uri for writing"))
-            Result.success(backupFile)
-        } catch (ex: IOException) {
-            Result.failure(ex)
-        } catch (ex: SecurityException) {
-            Result.failure(IOException("Permission denied writing $uri", ex))
-        }
+    fun recoveryCopies(context: Context, romSha256: String): Result<List<SaveRecoveryCatalog.Copy>> =
+        runCatching { SaveRecoveryCatalog(context.filesDir).list(romSha256) }
+
+    fun exportRecovery(
+        context: Context,
+        uri: Uri,
+        romSha256: String,
+        copyId: String,
+    ): Result<Unit> = runCatching {
+        val copy = SaveRecoveryCatalog(context.filesDir).list(romSha256).singleOrNull { it.id == copyId }
+            ?: throw IOException("The selected recovery copy is unavailable")
+        val kind = if (copy.cartridge) Kind.Cartridge else Kind.State
+        val bytes = java.nio.file.Files.newInputStream(copy.path).use { it.readSaveBytes(kind.maxBytes) }
+        writeBytesWithBackup(context, uri, bytes, romSha256, kind).getOrThrow()
     }
 
-    fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { byte -> "%02x".format(byte) }
-    }
-
-    fun backupFileName(originalName: String): String {
-        val safe = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val dot = safe.lastIndexOf('.')
-        return if (dot > 0) {
-            safe.substring(0, dot) + ".bak" + safe.substring(dot)
-        } else {
-            "$safe.bak"
-        }
-    }
-
-    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (index >= 0 && cursor.moveToFirst()) {
-                return cursor.getString(index)
-            }
-        }
-        return null
-    }
-
-    private fun OutputStream.write(data: ByteArray) {
-        write(data, 0, data.size)
-        flush()
-    }
+    fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }

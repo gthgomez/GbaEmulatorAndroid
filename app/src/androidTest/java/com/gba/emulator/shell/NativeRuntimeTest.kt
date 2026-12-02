@@ -1,0 +1,151 @@
+package com.gba.emulator.shell
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.IOException
+import java.nio.file.Files
+
+@RunWith(AndroidJUnit4::class)
+class NativeRuntimeTest {
+    @Test
+    fun nativeIdentityAndFrameStepAreUsable() {
+        val identity = GbaRuntimeBridge.nativeEngineIdentity()
+        assertTrue(identity, identity.matches(Regex("[0-9a-f]{40} (locked|development(-dirty)?) lock=[0-9a-f]{40}")))
+        if (identity.contains(" locked ")) assertEquals(identity.substringBefore(' '), identity.substringAfter("lock="))
+        val runtime = RuntimeSelfTest.run()
+        assertTrue(runtime.summary, runtime.passed)
+        val persistence = PersistenceSelfTest.run()
+        assertTrue(persistence.summary, persistence.passed)
+        verifyRetiredKeypadCannotReleaseHeldButtons()
+    }
+
+    private fun verifyRetiredKeypadCannotReleaseHeldButtons() {
+        val bytes = SyntheticRom.buildPersistenceTestRom()
+        val cartridge = RomLoader.LoadedRom(bytes, "keypad.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow())
+        val session = EmulatorSession()
+        val pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
+        val audio = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
+        val previous = GameplayKeypad().apply { setAccepting(true) }
+        val current = GameplayKeypad().apply { setAccepting(true) }
+        try {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(cartridge))
+            checkNotNull(session.stepGameplayFrame(previous, pixels, audio))
+            current.setController(KeypadButtons.A)
+            checkNotNull(session.stepGameplayFrame(current, pixels, audio))
+            val held = checkNotNull(session.encodeSaveState()).bytes
+            session.releaseGameplayKeypad(previous)
+            assertNull(session.stepGameplayFrame(previous, pixels, audio))
+            assertArrayEquals(held, checkNotNull(session.encodeSaveState()).bytes)
+            session.releaseGameplayKeypad(current)
+            assertTrue("The current owner's release must clear the native held key",
+                !held.contentEquals(checkNotNull(session.encodeSaveState()).bytes))
+        } finally {
+            session.destroy().getOrThrow()
+        }
+    }
+
+    @Test
+    fun rejectsWrongRomStateWithoutChangingLiveSession() = GbaRuntimeBridge.withHandle { live ->
+        val rom = SyntheticRom.buildPersistenceTestRom()
+        val other = rom.copyOf().also { it[it.lastIndex] = 0x52.toByte() }
+        val foreignState = GbaRuntimeBridge.withHandle { scratch ->
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.loadRom(scratch, other))
+            checkNotNull(GbaRuntimeBridge.encodeSaveState(scratch))
+        }
+        assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.loadRom(live, rom))
+        val originalHash = GbaRuntimeBridge.sessionStateHash(live)
+        assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.WrongRom,
+            GbaRuntimeBridge.loadSaveState(live, foreignState))
+        assertEquals(originalHash, GbaRuntimeBridge.sessionStateHash(live))
+        assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall,
+            GbaRuntimeBridge.loadSaveState(live, byteArrayOf(1)))
+        assertEquals(originalHash, GbaRuntimeBridge.sessionStateHash(live))
+    }
+
+    @Test
+    fun cartridgeSurvivesReloadSwitchAndNewNativeSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixtureDir = Files.createTempDirectory(context.cacheDir.toPath(), "save-fixture").toFile()
+        val store = CartridgeSaveStore(fixtureDir)
+        val rom = SyntheticRom.buildPersistenceTestRom()
+        fun loadable(bytes: ByteArray) = RomLoader.LoadedRom(
+            bytes, "same-display-name.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow(),
+        )
+        val first = loadable(rom)
+        val other = loadable(rom.copyOf().also { it[it.lastIndex] = 0x42.toByte() })
+        val save = ByteArray(32 * 1024) { 0x36.toByte() }
+        val session = EmulatorSession(store)
+        val reopened = EmulatorSession(store)
+        try {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(first))
+            assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok, session.importCartridgeSaveFile(save, legacyRaw = true))
+            val encoded = checkNotNull(session.exportCartridgeSaveFile()).bytes
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
+            assertArrayEquals(encoded, session.exportCartridgeSaveFile()!!.bytes)
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(other))
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
+            assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
+            val earlier = checkNotNull(reopened.encodeSaveState()).bytes
+            val newer = ByteArray(save.size) { 0x72.toByte() }
+            assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok,
+                reopened.importCartridgeSaveFile(newer, legacyRaw = true))
+            val newerBackup = checkNotNull(reopened.exportCartridgeSaveFile()).bytes
+            assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.Ok, reopened.loadSaveState(earlier))
+            reopened.notifyEmulationPaused().getOrThrow()
+            assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
+            val retained = SaveRecoveryCatalog(fixtureDir).list(first.sha256)
+            assertTrue(retained.any { Files.readAllBytes(it.path).contentEquals(newerBackup) })
+        } finally {
+            reopened.destroy()
+            session.destroy()
+            fixtureDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recoversCorruptPrimaryWithoutLosingEitherCopy() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixtureDir = Files.createTempDirectory(context.cacheDir.toPath(), "corrupt-save").toFile()
+        val store = CartridgeSaveStore(fixtureDir)
+        val bytes = SyntheticRom.buildPersistenceTestRom()
+        val rom = RomLoader.LoadedRom(bytes, "test.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow())
+        val identity = CartridgeSaveIdentity(rom.sha256, CartridgeMetadata.SaveType.Sram32k)
+        val save = ByteArray(identity.sizeBytes) { 0x36 }
+        val goodBackup = CartridgeSaveFile.encode(identity, save)
+        val damaged = byteArrayOf(7, 5, 1)
+        store.write(identity, save, null)
+        store.retainPrevious(identity, save)
+        val primary = fixtureDir.toPath().resolve("cartridge-saves/${rom.sha256}.gbsv")
+        Files.write(primary, damaged)
+        val session = EmulatorSession(store)
+        try {
+            assertThrows(IOException::class.java) { session.loadRom(rom) }
+            assertNull(session.loadedRom)
+            assertEquals(rom.sha256, session.recoverableRomSha256)
+            val wrongRom = identity.copy(romSha256 = "0".repeat(64))
+            assertThrows(IOException::class.java) {
+                session.recoverCartridge(rom.sha256, CartridgeSaveFile.encode(wrongRom, save))
+            }
+            assertArrayEquals(damaged, Files.readAllBytes(primary))
+            assertEquals(rom.sha256, session.recoverCartridge(rom.sha256, goodBackup).sha256)
+            assertArrayEquals(goodBackup, session.exportCartridgeSaveFile()!!.bytes)
+            assertArrayEquals(goodBackup, Files.readAllBytes(primary))
+            val copies = SaveRecoveryCatalog(fixtureDir).list(rom.sha256).map { Files.readAllBytes(it.path) }
+            assertTrue(copies.any { it.contentEquals(goodBackup) })
+            assertTrue(copies.any { it.contentEquals(damaged) })
+        } finally {
+            session.destroy()
+            fixtureDir.deleteRecursively()
+        }
+    }
+}

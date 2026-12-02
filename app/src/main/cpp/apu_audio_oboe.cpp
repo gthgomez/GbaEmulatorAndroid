@@ -1,178 +1,110 @@
 #include "apu_audio_oboe.h"
+#include "stereo_pcm_queue.h"
 
 #include <android/log.h>
 #include <oboe/Oboe.h>
 
+#include <array>
 #include <atomic>
 #include <cstring>
-#include <memory>
-#include <vector>
+
+namespace {
 
 constexpr const char* kTag = "GbaApuAudio";
-// ~16 GBA frames of stereo PCM16 (~549 samples per emulated frame).
-constexpr std::size_t kRingCapacityFrames = 549U * 16U;
-constexpr std::size_t kRingCapacitySamples = kRingCapacityFrames * 2U;
+// Roughly 250 ms at 32,768 Hz, including accelerated batches.
+constexpr std::size_t kRingCapacityFrames = 8192;
+constexpr std::size_t kSteadyMusicBacklogFrames = 4 * 549;
 constexpr int32_t kOboeBufferCapacityFrames = 4096;
+constexpr std::size_t kPrerollFrames = 2 * 549;
+using AudioQueue = StereoPcmQueue<kRingCapacityFrames>;
 
-class GbaApuRingBuffer {
+static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<float>::is_always_lock_free);
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+
+// Oboe shares ownership of this object through stream closure and error delivery.
+class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
+                             public oboe::AudioStreamErrorCallback {
  public:
-  GbaApuRingBuffer() : samples_(kRingCapacitySamples, 0) {}
-
-  void clear() {
-    read_pos_.store(0, std::memory_order_release);
-    write_pos_.store(0, std::memory_order_release);
-  }
-
-  [[nodiscard]] std::size_t available_frames() const {
-    const std::size_t write = write_pos_.load(std::memory_order_acquire);
-    const std::size_t read = read_pos_.load(std::memory_order_acquire);
-    return write - read;
-  }
-
-  void set_steady_music_enabled(const bool enabled) {
-    steady_music_enabled_.store(enabled, std::memory_order_release);
-  }
-
-  void enqueue_interleaved_pcm16(const std::int16_t* samples,
-                                 const std::size_t frame_count) {
-    if (samples == nullptr || frame_count == 0) {
-      return;
-    }
-
-    std::size_t write = write_pos_.load(std::memory_order_relaxed);
-    std::size_t read = read_pos_.load(std::memory_order_acquire);
-    std::size_t used = write - read;
-
-    if (used + frame_count > kRingCapacityFrames) {
-      const std::size_t overflow = used + frame_count - kRingCapacityFrames;
-      read_pos_.store(read + overflow, std::memory_order_release);
-      read += overflow;
-      used = write - read;
-      if (steady_music_enabled_.load(std::memory_order_acquire)) {
-        __android_log_print(ANDROID_LOG_DEBUG, kTag,
-                            "steady_music_drop_oldest frames=%zu", overflow);
-      }
-    }
-
-    for (std::size_t frame = 0; frame < frame_count; ++frame) {
-      const std::size_t slot = (write + frame) % kRingCapacityFrames;
-      samples_[slot * 2U] = samples[frame * 2U];
-      samples_[slot * 2U + 1U] = samples[frame * 2U + 1U];
-    }
-    write_pos_.store(write + frame_count, std::memory_order_release);
-  }
-
-  std::size_t dequeue_interleaved_pcm16(std::int16_t* out_samples,
-                                        const std::size_t max_frames) {
-    if (out_samples == nullptr || max_frames == 0) {
-      return 0;
-    }
-
-    const std::size_t write = write_pos_.load(std::memory_order_acquire);
-    const std::size_t read = read_pos_.load(std::memory_order_relaxed);
-    const std::size_t available = write - read;
-    const std::size_t to_read = std::min(max_frames, available);
-
-    for (std::size_t frame = 0; frame < to_read; ++frame) {
-      const std::size_t slot = (read + frame) % kRingCapacityFrames;
-      out_samples[frame * 2U] = samples_[slot * 2U];
-      out_samples[frame * 2U + 1U] = samples_[slot * 2U + 1U];
-    }
-    read_pos_.store(read + to_read, std::memory_order_release);
-    return to_read;
-  }
-
-  std::size_t dequeue_interleaved_pcm16_at_rate(std::int16_t* out_samples,
-                                                const std::size_t out_frames,
-                                                const float playback_rate,
-                                                float& read_phase) {
-    if (out_samples == nullptr || out_frames == 0) {
-      return 0;
-    }
-    const float rate = playback_rate < 1.0f ? 1.0f : playback_rate;
-    std::size_t produced = 0;
-    for (std::size_t frame = 0; frame < out_frames; ++frame) {
-      const std::size_t write = write_pos_.load(std::memory_order_acquire);
-      const std::size_t read = read_pos_.load(std::memory_order_relaxed);
-      if (write - read == 0) {
-        break;
-      }
-      const std::size_t slot = read % kRingCapacityFrames;
-      out_samples[frame * 2U] = samples_[slot * 2U];
-      out_samples[frame * 2U + 1U] = samples_[slot * 2U + 1U];
-      read_phase += rate;
-      const std::size_t advance = static_cast<std::size_t>(read_phase);
-      if (advance > 0) {
-        read_pos_.store(read + advance, std::memory_order_release);
-        read_phase -= static_cast<float>(advance);
-      }
-      produced += 1;
-    }
-    return produced;
-  }
-
- private:
-  std::vector<std::int16_t> samples_;
-  alignas(64) std::atomic<std::size_t> read_pos_{0};
-  alignas(64) std::atomic<std::size_t> write_pos_{0};
-  std::atomic<bool> steady_music_enabled_{false};
-};
-
-class GbaApuDataCallback : public oboe::AudioStreamDataCallback {
- public:
-  explicit GbaApuDataCallback(GbaApuRingBuffer& ring, std::atomic<std::uint32_t>& underruns,
-                                std::atomic<float>& playback_rate)
-      : ring_(ring), playback_underruns_(underruns), playback_rate_(playback_rate) {}
-
-  oboe::DataCallbackResult onAudioReady(oboe::AudioStream* stream, void* audio_data,
+  oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audio_data,
                                         int32_t num_frames) override {
-    (void)stream;
     auto* out = static_cast<std::int16_t*>(audio_data);
-    const float rate = playback_rate_.load(std::memory_order_relaxed);
-    const std::size_t read_frames = ring_.dequeue_interleaved_pcm16_at_rate(
-        out, static_cast<std::size_t>(num_frames), rate, read_phase_);
-    if (read_frames < static_cast<std::size_t>(num_frames)) {
-      const std::size_t silence_frames =
-          static_cast<std::size_t>(num_frames) - read_frames;
-      std::memset(out + (read_frames * 2U), 0,
-                  silence_frames * 2U * sizeof(std::int16_t));
-      playback_underruns_.fetch_add(1, std::memory_order_relaxed);
+    const auto frames = static_cast<std::size_t>(num_frames);
+    const bool steady = steady_music.load(std::memory_order_relaxed);
+    const auto read = ring.dequeue(out, frames,
+                                   steady ? 1.0f : playback_rate.load(std::memory_order_relaxed),
+                                   steady ? kSteadyMusicBacklogFrames : kRingCapacityFrames);
+    if (read.discarded != 0) {
+      trim_events.fetch_add(1, std::memory_order_relaxed);
+      trimmed_frames.fetch_add(static_cast<std::uint32_t>(read.discarded), std::memory_order_relaxed);
+    }
+    if (read.frames < frames) {
+      const auto silence = (frames - read.frames) * AudioQueue::kChannels;
+      std::memset(out + read.frames * AudioQueue::kChannels, 0, silence * sizeof(*out));
+      underrun_frames.fetch_add(static_cast<std::uint32_t>(frames - read.frames),
+                                std::memory_order_relaxed);
+      playback_underruns.fetch_add(1, std::memory_order_relaxed);
     }
     return oboe::DataCallbackResult::Continue;
   }
 
- private:
-  GbaApuRingBuffer& ring_;
-  std::atomic<std::uint32_t>& playback_underruns_;
-  std::atomic<float>& playback_rate_;
-  float read_phase_ = 0.0f;
+  // The producer/lifecycle owner closes the stream on its own thread. Oboe
+  // must not close it concurrently with a lifecycle stop.
+  bool onError(oboe::AudioStream*, oboe::Result error) override {
+    failed.store(true, std::memory_order_release);
+    __android_log_print(ANDROID_LOG_WARN, kTag, "audio stream disconnected: %s",
+                        oboe::convertToText(error));
+    return true;
+  }
+
+  AudioQueue ring;
+  std::atomic<std::uint32_t> playback_underruns{0};
+  std::atomic<std::uint32_t> underrun_frames{0};
+  std::atomic<std::uint32_t> trim_events{0};
+  std::atomic<std::uint32_t> trimmed_frames{0};
+  std::atomic<float> playback_rate{1.0f};
+  std::atomic<bool> steady_music{false};
+  std::atomic<bool> failed{false};
 };
+
+}  // namespace
 
 struct GbaApuAudioOutput::StreamHolderImpl {
-  GbaApuRingBuffer ring;
-  std::atomic<std::uint32_t> playback_underruns{0};
-  std::atomic<float> playback_rate_multiplier{1.0f};
-  GbaApuDataCallback callback;
+  std::shared_ptr<GbaApuStreamCallback> callback = std::make_shared<GbaApuStreamCallback>();
   std::shared_ptr<oboe::AudioStream> stream;
-
-  StreamHolderImpl()
-      : callback(ring, playback_underruns, playback_rate_multiplier) {}
+  Owner owner = 0;
+  std::uint64_t overflow_events = 0;
+  std::uint64_t dropped_frames = 0;
 };
+
+GbaApuAudioOutput::GbaApuAudioOutput() = default;
+GbaApuAudioOutput::~GbaApuAudioOutput() { stop_locked(); }
 
 GbaApuAudioOutput& GbaApuAudioOutput::instance() {
   static GbaApuAudioOutput output;
   return output;
 }
 
-bool GbaApuAudioOutput::start() {
-  stop();
+bool GbaApuAudioOutput::start(Owner owner, bool steady_music, float playback_rate) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (owner == 0 || (holder_ != nullptr && !owns_stream(owner))) {
+    return false;
+  }
+  if (holder_ != nullptr && !holder_->callback->failed.load(std::memory_order_acquire)) {
+    return true;
+  }
+  stop_locked();
+  auto holder = std::make_unique<StreamHolderImpl>();
+  holder->owner = owner;
+  holder->callback->steady_music.store(steady_music, std::memory_order_relaxed);
+  holder->callback->playback_rate.store(playback_rate, std::memory_order_relaxed);
+  constexpr std::size_t kMaxPrerollFrames = kPrerollFrames * 4;
+  static constexpr std::array<std::int16_t, kMaxPrerollFrames * AudioQueue::kChannels> silence{};
+  const float preroll_rate = !steady_music && playback_rate >= 1.0f
+      ? std::min(playback_rate, 4.0f) : 1.0f;
+  (void)holder->callback->ring.enqueue(
+      silence.data(), static_cast<std::size_t>(kPrerollFrames * preroll_rate));
 
-  auto* holder = new StreamHolderImpl();
-  holder_ = holder;
-  // Reset the fresh holder before the data callback can run: never mutate the ring cursors
-  // while the callback is live.
-  holder->playback_underruns.store(0, std::memory_order_relaxed);
-  holder->ring.clear();
 
   oboe::AudioStreamBuilder builder;
   builder.setDirection(oboe::Direction::Output)
@@ -181,16 +113,25 @@ bool GbaApuAudioOutput::start() {
       ->setFormat(oboe::AudioFormat::I16)
       ->setChannelCount(kChannelCount)
       ->setSampleRate(kSampleRate)
+      ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
       ->setUsage(oboe::Usage::Game)
       ->setContentType(oboe::ContentType::Music)
-      ->setDataCallback(&holder->callback)
+      ->setDataCallback(holder->callback)
+      ->setErrorCallback(holder->callback)
       ->setBufferCapacityInFrames(kOboeBufferCapacityFrames);
 
   const oboe::Result open_result = builder.openStream(holder->stream);
   if (open_result != oboe::Result::OK || holder->stream == nullptr) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "openStream failed: %s",
                         oboe::convertToText(open_result));
-    stop();
+    return false;
+  }
+
+  if (holder->stream->getSampleRate() != kSampleRate ||
+      holder->stream->getChannelCount() != kChannelCount ||
+      holder->stream->getFormat() != oboe::AudioFormat::I16) {
+    __android_log_print(ANDROID_LOG_ERROR, kTag, "unexpected audio stream format");
+    holder->stream->close();
     return false;
   }
 
@@ -198,61 +139,90 @@ bool GbaApuAudioOutput::start() {
   if (start_result != oboe::Result::OK) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "requestStart failed: %s",
                         oboe::convertToText(start_result));
-    stop();
+    holder->stream->close();
     return false;
   }
 
+  ++stream_generation_;
+  holder_ = std::move(holder);
   return true;
 }
 
-void GbaApuAudioOutput::stop() {
+void GbaApuAudioOutput::stop(Owner owner) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (owns_stream(owner)) {
+    stop_locked();
+  }
+}
+
+bool GbaApuAudioOutput::owns_stream(Owner owner) const {
+  return holder_ != nullptr && holder_->owner == owner;
+}
+
+void GbaApuAudioOutput::stop_locked() {
   if (holder_ == nullptr) {
     return;
   }
-  StreamHolderImpl* holder = holder_;
-  holder_ = nullptr;
-
-  if (holder->stream != nullptr) {
-    holder->stream->requestStop();
-    holder->stream->close();
-    holder->stream.reset();
-  }
-  delete holder;
+  holder_->stream->requestStop();
+  holder_->stream->close();
+  const auto remaining = holder_->callback->ring.available_frames();
+  const bool disconnected = holder_->callback->failed.load(std::memory_order_acquire);
+  const auto trimmed = holder_->callback->trimmed_frames.load(std::memory_order_relaxed);
+  const auto underruns = holder_->callback->playback_underruns.load(std::memory_order_relaxed);
+  __android_log_print(ANDROID_LOG_DEBUG, kTag,
+                      "audio stream stopped: disconnected=%d queued_frames_discarded=%zu "
+                      "overflow_dropped_frames=%llu trimmed_frames=%u underrun_callbacks=%u",
+                      disconnected, remaining, static_cast<unsigned long long>(holder_->dropped_frames),
+                      trimmed, underruns);
+  holder_.reset();
 }
 
-void GbaApuAudioOutput::enqueue_interleaved_pcm16(const std::int16_t* samples,
-                                                    const std::size_t frame_count) {
-  if (holder_ == nullptr || frame_count == 0 || samples == nullptr) {
-    return;
+bool GbaApuAudioOutput::enqueue_interleaved_pcm16(Owner owner, const std::int16_t* samples,
+                                                  const std::size_t frame_count) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!owns_stream(owner) || holder_->callback->failed.load(std::memory_order_acquire) ||
+      frame_count == 0 || samples == nullptr) {
+    return false;
   }
-  holder_->ring.enqueue_interleaved_pcm16(samples, frame_count);
+  const auto accepted = holder_->callback->ring.enqueue(samples, frame_count);
+  if (accepted < frame_count) {
+    ++holder_->overflow_events;
+    holder_->dropped_frames += frame_count - accepted;
+  }
+  return true;
 }
 
-std::size_t GbaApuAudioOutput::available_frames() const {
-  if (holder_ == nullptr) {
-    return 0;
+GbaApuAudioOutput::Metrics GbaApuAudioOutput::metrics(Owner owner) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!owns_stream(owner)) {
+    return {};
   }
-  return holder_->ring.available_frames();
+  const auto& callback = *holder_->callback;
+  return {stream_generation_,
+          callback.ring.available_frames(),
+          callback.playback_underruns.load(std::memory_order_relaxed),
+          callback.underrun_frames.load(std::memory_order_relaxed),
+          holder_->overflow_events,
+          holder_->dropped_frames,
+          callback.trim_events.load(std::memory_order_relaxed),
+          callback.trimmed_frames.load(std::memory_order_relaxed)};
 }
 
-std::uint32_t GbaApuAudioOutput::playback_underruns() const {
-  if (holder_ == nullptr) {
-    return 0;
-  }
-  return holder_->playback_underruns.load(std::memory_order_relaxed);
+bool GbaApuAudioOutput::stream_failed(Owner owner) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return !owns_stream(owner) || holder_->callback->failed.load(std::memory_order_acquire);
 }
 
-void GbaApuAudioOutput::set_steady_music_enabled(const bool enabled) {
-  if (holder_ == nullptr) {
-    return;
+void GbaApuAudioOutput::set_steady_music_enabled(Owner owner, const bool enabled) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (owns_stream(owner)) {
+    holder_->callback->steady_music.store(enabled, std::memory_order_relaxed);
   }
-  holder_->ring.set_steady_music_enabled(enabled);
 }
 
-void GbaApuAudioOutput::set_playback_rate_multiplier(const float multiplier) {
-  if (holder_ == nullptr) {
-    return;
+void GbaApuAudioOutput::set_playback_rate_multiplier(Owner owner, const float multiplier) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (owns_stream(owner)) {
+    holder_->callback->playback_rate.store(multiplier, std::memory_order_relaxed);
   }
-  const float clamped = multiplier < 1.0f ? 1.0f : multiplier;
-  holder_->playback_rate_multiplier.store(clamped, std::memory_order_release);
 }
