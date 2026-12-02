@@ -16,7 +16,7 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: ce3d4f909eb989726edcca705229e46e03ad7f12
+            engine_revision: 669da608b9b8b4ce5b295837f5636ea3068d4894
     steps:
       - name: Checkout
         uses: actions/checkout@v7
