@@ -1,7 +1,9 @@
 package com.gba.emulator.shell
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Color
@@ -10,6 +12,10 @@ import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -30,11 +36,18 @@ class GameplayDocumentTest {
 
     @Test
     fun rejectsInvalidDocumentAndPlaysSyntheticBitmapThroughSystemPicker() {
+        val service = automation.serviceInfo
+        service.flags = service.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        automation.serviceInfo = service
         val fileTag = UUID.randomUUID().toString().take(8)
         val invalidName = "invalid-$fileTag.gba"
         val validName = "video-$fileTag.gba"
         val invalid = createDownload(invalidName, byteArrayOf(0, 1))
+        val priorRotation = if (Settings.System.getInt(context.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION, 1) == 1) UiAutomation.ROTATION_UNFREEZE
+            else Settings.System.getInt(context.contentResolver, Settings.System.USER_ROTATION, 0)
         var valid: Uri? = null
+        var rotated = false
         try {
             valid = createDownload(validName, bitmapRom())
             launchApp()
@@ -53,18 +66,24 @@ class GameplayDocumentTest {
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
             click("Restart") { it.contentDescription?.toString() == "Restart" }
             requirePresentedBars()
+            gamepadKey(KeyEvent.KEYCODE_BUTTON_A)
+            requirePresentedBars(first = Color.GREEN)
+            gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
+            requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
 
+            val appTask = checkNotNull(context.getSystemService(ActivityManager::class.java))
+                .appTasks.first { it.taskInfo.topActivity?.packageName == context.packageName }
             assertTrue("The app could not be backgrounded", automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
             SystemClock.sleep(750)
-            val relaunch = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            instrumentation.startActivitySync(relaunch)
+            appTask.moveToFront()
             requireNode("game after app resume") { it.text?.toString() == "PERSISTTEST" }
+            requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
 
-            assertTrue("The test display could not rotate", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
-            requirePresentedBars(landscape = true)
+            rotated = automation.setRotation(UiAutomation.ROTATION_FREEZE_90)
+            assertTrue("The test display could not rotate", rotated)
+            requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
         } finally {
-            automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+            if (rotated) automation.setRotation(priorRotation)
             context.contentResolver.delete(invalid, null, null)
             valid?.let { context.contentResolver.delete(it, null, null) }
         }
@@ -81,10 +100,13 @@ class GameplayDocumentTest {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
             put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
         try {
             checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+            val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            check(resolver.update(uri, published, null, null) == 1) { "Could not publish the test download" }
             return uri
         } catch (failure: Exception) {
             resolver.delete(uri, null, null)
@@ -94,20 +116,20 @@ class GameplayDocumentTest {
 
     private fun chooseDocument(name: String) {
         click("Open ROM") { it.text?.toString() == "Open ROM" }
-        if (awaitNode(2500) { it.text?.toString() == name } == null) {
-            click("document location menu") {
-                it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
-            }
-            click("Downloads") { it.text?.toString() == "Downloads" }
+        click("document location menu") {
+            it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
         }
+        click("Downloads") { it.text?.toString() == "Downloads" }
         tap(name) { it.text?.toString() == name }
         // Some document providers select a row first and require a separate Open action.
+        fun confirm(node: AccessibilityNodeInfo): Boolean = node.isEnabled &&
+            (node.viewIdResourceName?.substringAfterLast('/') == "action_menu_select" ||
+                node.text?.toString()?.lowercase() in setOf("open", "select", "allow"))
         val returnedOrConfirm = requireNode("return from the document picker") {
-            it.packageName == context.packageName ||
-                (it.isEnabled && it.text?.toString().equals("Open", ignoreCase = true))
+            it.packageName == context.packageName || confirm(it)
         }
         if (returnedOrConfirm.packageName != context.packageName) {
-            click("confirm document selection") { it.isEnabled && it.text?.toString().equals("Open", ignoreCase = true) }
+            click("confirm document selection", ::confirm)
         }
     }
 
@@ -134,8 +156,23 @@ class GameplayDocumentTest {
 
     private fun requireNode(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) =
         checkNotNull(awaitNode(10_000, predicate)) {
-            "Could not find $description in window ${automation.rootInActiveWindow?.packageName}"
+            "Could not find $description. ${windowControls()}"
         }
+
+    private fun windowControls(): String {
+        val root = automation.rootInActiveWindow ?: return "No active window"
+        val controls = linkedSetOf<String>()
+        fun inspect(node: AccessibilityNodeInfo?) {
+            if (node == null || controls.size >= 60) return
+            val id = node.viewIdResourceName?.substringAfterLast('/')
+            if (id != null && node.isVisibleToUser) {
+                controls += "$id(enabled=${node.isEnabled},selected=${node.isSelected})"
+            }
+            for (i in 0 until node.childCount) inspect(node.getChild(i))
+        }
+        inspect(root)
+        return "Window ${root.packageName} controls $controls"
+    }
 
     private fun click(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
         var node: AccessibilityNodeInfo? = requireNode(description, predicate)
@@ -165,12 +202,14 @@ class GameplayDocumentTest {
                 var firstPixels = 0
                 var secondPixels = 0
                 if (!landscape || image.width > image.height) {
+                    val row = IntArray(image.width)
                     for (y in 0 until image.height step 2) {
-                        for (x in 0 until image.width) {
-                            val pixel = image.getPixel(x, y)
+                        image.getPixels(row, 0, row.size, 0, y, row.size, 1)
+                        for (pixel in row) {
                             if (matchesColor(pixel, first)) ++firstPixels
                             if (matchesColor(pixel, second)) ++secondPixels
                         }
+                        if (firstPixels > 3000 && secondPixels > 3000) break
                     }
                 }
                 image.recycle()
@@ -185,6 +224,21 @@ class GameplayDocumentTest {
         kotlin.math.abs(Color.red(pixel) - Color.red(expected)) < 48 &&
             kotlin.math.abs(Color.green(pixel) - Color.green(expected)) < 48 &&
             kotlin.math.abs(Color.blue(pixel) - Color.blue(expected)) < 48
+
+    private fun gamepadKey(code: Int) {
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int) {
+            val event = KeyEvent(start, SystemClock.uptimeMillis(), action, code, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_GAMEPAD)
+            assertTrue("Controller event did not reach the test display", automation.injectInputEvent(event, true))
+        }
+        send(KeyEvent.ACTION_DOWN)
+        try {
+            SystemClock.sleep(200)
+        } finally {
+            send(KeyEvent.ACTION_UP)
+        }
+    }
 
     private fun bitmapRom(): ByteArray {
         val rom = SyntheticRom.buildPersistenceTestRom()

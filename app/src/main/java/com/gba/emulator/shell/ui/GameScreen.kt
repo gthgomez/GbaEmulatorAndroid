@@ -6,9 +6,13 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,6 +82,7 @@ fun GameScreen(
     session: EmulatorSession,
     romTitle: String,
     activeRoute: Boolean,
+    controllerMask: Int,
     onExit: () -> Unit,
 ) {
     var hasPresentedFrame by remember { mutableStateOf(false) }
@@ -92,7 +97,7 @@ fun GameScreen(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     var playbackSpeed by remember { mutableStateOf(loadPersistedSpeed(prefs)) }
-    val controls by rememberUpdatedState(GameplayLoop.Controls(buttonMask, playbackSpeed, audioMode))
+    val controls by rememberUpdatedState(GameplayLoop.Controls(buttonMask or controllerMask, playbackSpeed, audioMode))
     val viewportController = remember { GameViewportSurfaceController() }
     val audioEngine = remember { ApuAudioEngine() }
     val emulation = remember {
@@ -299,151 +304,178 @@ fun GameScreen(
             ),
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(FlowframeColors.ChromeBar)
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.game_steady_music),
-                style = MaterialTheme.typography.bodySmall,
-                color = FlowframeColors.ChromeText,
-                modifier = Modifier.weight(1f),
-            )
-            Switch(
-                checked = audioMode == AudioPlaybackMode.SteadyMusic,
-                onCheckedChange = { enabled ->
-                    audioMode = if (enabled) {
-                        AudioPlaybackMode.SteadyMusic
-                    } else {
-                        AudioPlaybackMode.Sync
-                    }
-                },
-            )
-        }
-        SpeedSelectorRow(
-            selected = playbackSpeed,
-            onSelect = { speed ->
-                playbackSpeed = speed
-                prefs.edit().putString(PREFS_SPEED, speed.name).apply()
-            },
-        )
-
-        if (audioMode == AudioPlaybackMode.SteadyMusic &&
-            playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One
-        ) {
-            Text(
-                text = steadyMusicHelper,
-                style = MaterialTheme.typography.bodySmall,
-                color = FlowframeColors.ChromeTextDim,
+        val playbackOptions: @Composable () -> Unit = {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-        }
-
-        GameViewportFrame(
-            screenWidth = GbaRuntimeBridge.SCREEN_WIDTH,
-            screenHeight = GbaRuntimeBridge.SCREEN_HEIGHT,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                GameViewportSurface(
-                    controller = viewportController,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (!hasPresentedFrame) {
-                    Text(
-                        text = loadingGraphicsText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = FlowframeColors.ChromeTextDim,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-
-                // Frosted pause overlay
-                if (pausedByLifecycle) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.7f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Pause,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.6f),
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.paused_overlay),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (BuildConfig.DEBUG && showDebugOverlay && debugOverlay.isNotEmpty()) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .background(FlowframeColors.ChromeBar)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = debugOverlay,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FlowframeColors.ChromeTextDim,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-
-        if (overlayText.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(FlowframeColors.PlayStageBlack)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = overlayText,
+                    text = stringResource(R.string.game_steady_music),
                     style = MaterialTheme.typography.bodySmall,
                     color = FlowframeColors.ChromeText,
+                    modifier = Modifier.weight(1f),
                 )
-                if (BuildConfig.DEBUG && !running) {
-                    Row(modifier = Modifier.padding(top = 8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                ignoreAbnormalStop = true
-                                overlayText = ""
-                                running = true
-                            },
+                Switch(
+                    checked = audioMode == AudioPlaybackMode.SteadyMusic,
+                    onCheckedChange = { enabled ->
+                        audioMode = if (enabled) {
+                            AudioPlaybackMode.SteadyMusic
+                        } else {
+                            AudioPlaybackMode.Sync
+                        }
+                    },
+                )
+            }
+            SpeedSelectorRow(
+                selected = playbackSpeed,
+                onSelect = { speed ->
+                    playbackSpeed = speed
+                    prefs.edit().putString(PREFS_SPEED, speed.name).apply()
+                },
+            )
+
+            if (audioMode == AudioPlaybackMode.SteadyMusic &&
+                playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One
+            ) {
+                Text(
+                    text = steadyMusicHelper,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FlowframeColors.ChromeTextDim,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        val viewport: @Composable (Modifier) -> Unit = { modifier ->
+            GameViewportFrame(
+                screenWidth = GbaRuntimeBridge.SCREEN_WIDTH,
+                screenHeight = GbaRuntimeBridge.SCREEN_HEIGHT,
+                modifier = modifier
+                    .fillMaxWidth(),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    GameViewportSurface(
+                        controller = viewportController,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (!hasPresentedFrame) {
+                        Text(
+                            text = loadingGraphicsText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FlowframeColors.ChromeTextDim,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+
+                    // Frosted pause overlay
+                    if (pausedByLifecycle) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.7f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(stringResource(R.string.continue_anyway))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Pause,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.paused_overlay),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.8f)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        TouchGameControls(
-            enabled = hasPresentedFrame,
-            onMaskChanged = { buttonMask = it },
-            modifier = Modifier.background(FlowframeColors.PlayStageBlack),
-        )
+        val status: @Composable () -> Unit = {
+            if (BuildConfig.DEBUG && showDebugOverlay && debugOverlay.isNotEmpty()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = debugOverlay,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FlowframeColors.ChromeTextDim,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (overlayText.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(FlowframeColors.PlayStageBlack)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = overlayText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FlowframeColors.ChromeText,
+                    )
+                    if (BuildConfig.DEBUG && !running) {
+                        Row(modifier = Modifier.padding(top = 8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    ignoreAbnormalStop = true
+                                    overlayText = ""
+                                    running = true
+                                },
+                            ) {
+                                Text(stringResource(R.string.continue_anyway))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val touchControls: @Composable () -> Unit = {
+            TouchGameControls(
+                enabled = hasPresentedFrame,
+                onMaskChanged = { buttonMask = it },
+                modifier = Modifier.background(FlowframeColors.PlayStageBlack),
+            )
+        }
+
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            if (maxWidth > maxHeight) {
+                Row(Modifier.fillMaxSize()) {
+                    viewport(Modifier.weight(1f).fillMaxHeight())
+                    Column(Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                        playbackOptions()
+                        touchControls()
+                        status()
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    playbackOptions()
+                    viewport(Modifier.weight(1f))
+                    status()
+                    touchControls()
+                }
+            }
+        }
     }
 }
 

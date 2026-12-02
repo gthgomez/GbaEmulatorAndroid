@@ -2,8 +2,11 @@ package com.gba.emulator.shell
 
 import android.app.Application
 import android.content.Context
+import android.hardware.input.InputManager
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,6 +34,29 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val gameplay by viewModels<GameplayViewModel>()
+    private val controller = ControllerInput()
+
+    override fun onStart() {
+        super.onStart()
+        getSystemService(InputManager::class.java)?.registerInputDeviceListener(controller, null)
+    }
+
+    override fun onStop() {
+        getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(controller)
+        controller.clear()
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) controller.clear()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        (gameplay.route.value is AppRoute.Play && controller.key(event)) || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        (gameplay.route.value is AppRoute.Play && controller.motion(event)) || super.dispatchGenericMotionEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,7 +135,11 @@ class MainActivity : ComponentActivity() {
                                 session = session,
                                 romTitle = currentRoute.title,
                                 activeRoute = route == currentRoute,
-                                onExit = { route = AppRoute.Home },
+                                controllerMask = controller.mask,
+                                onExit = {
+                                    controller.clear()
+                                    route = AppRoute.Home
+                                },
                             )
                         }
                     }
