@@ -1,9 +1,11 @@
 package com.gba.emulator.shell
 
+import android.accessibilityservice.AccessibilityService
 import android.app.UiAutomation
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
@@ -44,8 +46,17 @@ class GameplayDocumentTest {
 
             click("2× playback") { it.contentDescription?.toString() == "Play at double speed, 2 times" }
             requireNode("fast-forward indicator") { it.text?.toString() in listOf("2×", "2x") }
+            tap("A Button") { it.contentDescription?.toString() == "A Button" }
+            tap("D-pad Up") { it.contentDescription?.toString() == "D-pad Up" }
             click("Restart") { it.contentDescription?.toString() == "Restart" }
             requirePresentedBars()
+
+            assertTrue("The app could not be backgrounded", automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            SystemClock.sleep(750)
+            val relaunch = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            instrumentation.startActivitySync(relaunch)
+            requireNode("game after app resume") { it.text?.toString() == "PERSISTTEST" }
 
             assertTrue("The test display could not rotate", automation.setRotation(UiAutomation.ROTATION_FREEZE_90))
             requirePresentedBars(landscape = true)
@@ -117,6 +128,13 @@ class GameplayDocumentTest {
         var node: AccessibilityNodeInfo? = requireNode(description, predicate)
         while (node != null && !node.isClickable) node = node.parent
         assertTrue("Click did not reach $description", node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+    }
+
+    private fun tap(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
+        val bounds = Rect()
+        requireNode(description, predicate).getBoundsInScreen(bounds)
+        check(bounds.width() > 0 && bounds.height() > 0) { "$description has no visible bounds" }
+        automation.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}").use { }
     }
 
     private fun requirePresentedBars(landscape: Boolean = false) {
