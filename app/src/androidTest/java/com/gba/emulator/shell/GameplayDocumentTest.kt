@@ -103,7 +103,7 @@ class GameplayDocumentTest {
             }
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
             gamepadKey(KeyEvent.KEYCODE_BUTTON_B)
-            requireNode("unsupported guest instruction") { it.text?.contains("(UnsupportedInstruction)") == true }
+            awaitGuestStop()
             tap("A while stopped", 200) { it.contentDescription?.toString() == "A Button" }
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             click("Restart stopped guest") { it.contentDescription?.toString() == "Restart" }
@@ -132,6 +132,21 @@ class GameplayDocumentTest {
             SystemClock.sleep(100)
         } while (SystemClock.uptimeMillis() < deadline)
         error("MainActivity did not reach $stage")
+    }
+
+    private fun awaitGuestStop() {
+        // The landscape status panel can be scrolled offscreen. Bind the stop to this
+        // process and the exact address of the cartridge's intentional unsupported ARM instruction.
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        val expected = "Stopped (UnsupportedInstruction) at PC 0x8000078"
+        var log: String
+        do {
+            val output = automation.executeShellCommand("logcat -d --pid ${android.os.Process.myPid()} -s FlowframeEmu:I")
+            log = android.os.ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readText() }
+            if (expected in log) return
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Missing guest stop at its deliberate ARM trap. ${log.takeLast(2000)}")
     }
 
     private fun launchApp() {
