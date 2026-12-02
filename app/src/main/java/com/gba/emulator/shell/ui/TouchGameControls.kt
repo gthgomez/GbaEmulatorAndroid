@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -44,10 +45,12 @@ fun TouchGameControls(
     var prevPressedButtons by remember { mutableStateOf(emptySet<Int>()) }
 
     fun updatePressedKeys(activePointers: Map<PointerId, Offset>) {
+        val root = rootCoordinates?.takeIf { it.isAttached } ?: return
         val pressed = mutableSetOf<Int>()
         for (offset in activePointers.values) {
+            val position = root.localToWindow(offset)
             for ((bit, rect) in buttonBounds) {
-                if (rect.contains(offset)) {
+                if (rect.contains(position)) {
                     pressed.add(bit)
                 }
             }
@@ -116,7 +119,6 @@ fun TouchGameControls(
                 label = "L",
                 bit = KeypadButtons.L,
                 isPressed = pressedButtons.value.contains(KeypadButtons.L),
-                rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
                 modifier = Modifier.size(width = 80.dp, height = 36.dp),
                 shape = RoundedCornerShape(bottomEnd = 16.dp, topEnd = 4.dp),
@@ -126,7 +128,6 @@ fun TouchGameControls(
                 label = "R",
                 bit = KeypadButtons.R,
                 isPressed = pressedButtons.value.contains(KeypadButtons.R),
-                rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
                 modifier = Modifier.size(width = 80.dp, height = 36.dp),
                 shape = RoundedCornerShape(bottomStart = 16.dp, topStart = 4.dp),
@@ -146,12 +147,10 @@ fun TouchGameControls(
             // D-Pad Cross Layout
             DpadCross(
                 pressedButtons = pressedButtons.value,
-                rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect }
             )
             ActionClusterDiagonal(
                 pressedButtons = pressedButtons.value,
-                rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect }
             )
         }
@@ -165,7 +164,6 @@ fun TouchGameControls(
                 label = "SELECT",
                 bit = KeypadButtons.SELECT,
                 isPressed = pressedButtons.value.contains(KeypadButtons.SELECT),
-                rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
                 modifier = Modifier.size(width = 68.dp, height = 24.dp),
                 shape = RoundedCornerShape(12.dp),
@@ -175,7 +173,6 @@ fun TouchGameControls(
                 label = "START",
                 bit = KeypadButtons.START,
                 isPressed = pressedButtons.value.contains(KeypadButtons.START),
-                rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
                 modifier = Modifier.size(width = 68.dp, height = 24.dp),
                 shape = RoundedCornerShape(12.dp),
@@ -188,7 +185,6 @@ fun TouchGameControls(
 @Composable
 private fun DpadCross(
     pressedButtons: Set<Int>,
-    rootCoordinates: LayoutCoordinates?,
     onBoundsChanged: (Int, Rect) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -202,7 +198,6 @@ private fun DpadCross(
             label = "▲",
             bit = KeypadButtons.UP,
             isPressed = pressedButtons.contains(KeypadButtons.UP),
-            rootCoordinates = rootCoordinates,
             onBoundsChanged = onBoundsChanged,
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -215,7 +210,6 @@ private fun DpadCross(
             label = "◀",
             bit = KeypadButtons.LEFT,
             isPressed = pressedButtons.contains(KeypadButtons.LEFT),
-            rootCoordinates = rootCoordinates,
             onBoundsChanged = onBoundsChanged,
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -228,7 +222,6 @@ private fun DpadCross(
             label = "▶",
             bit = KeypadButtons.RIGHT,
             isPressed = pressedButtons.contains(KeypadButtons.RIGHT),
-            rootCoordinates = rootCoordinates,
             onBoundsChanged = onBoundsChanged,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -241,7 +234,6 @@ private fun DpadCross(
             label = "▼",
             bit = KeypadButtons.DOWN,
             isPressed = pressedButtons.contains(KeypadButtons.DOWN),
-            rootCoordinates = rootCoordinates,
             onBoundsChanged = onBoundsChanged,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -263,7 +255,6 @@ private fun DpadCross(
 @Composable
 private fun ActionClusterDiagonal(
     pressedButtons: Set<Int>,
-    rootCoordinates: LayoutCoordinates?,
     onBoundsChanged: (Int, Rect) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -279,7 +270,6 @@ private fun ActionClusterDiagonal(
             label = "B",
             bit = KeypadButtons.B,
             isPressed = pressedButtons.contains(KeypadButtons.B),
-            rootCoordinates = rootCoordinates,
             onBoundsChanged = onBoundsChanged,
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -293,7 +283,6 @@ private fun ActionClusterDiagonal(
             label = "A",
             bit = KeypadButtons.A,
             isPressed = pressedButtons.contains(KeypadButtons.A),
-            rootCoordinates = rootCoordinates,
             onBoundsChanged = onBoundsChanged,
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -310,7 +299,6 @@ private fun ControlButton(
     label: String,
     bit: Int,
     isPressed: Boolean,
-    rootCoordinates: LayoutCoordinates?,
     onBoundsChanged: (Int, Rect) -> Unit,
     modifier: Modifier = Modifier,
     shape: androidx.compose.ui.graphics.Shape = CircleShape,
@@ -352,10 +340,7 @@ private fun ControlButton(
             .background(backgroundColor)
             .border(width = 1.dp, color = borderColor, shape = shape)
             .onGloballyPositioned { coords ->
-                val root = rootCoordinates
-                if (root != null && coords.isAttached) {
-                    onBoundsChanged(bit, root.localBoundingBoxOf(coords))
-                }
+                if (coords.isAttached) onBoundsChanged(bit, coords.boundsInWindow())
             }
             .semantics {
                 contentDescription = contentDesc

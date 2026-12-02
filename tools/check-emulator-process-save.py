@@ -35,7 +35,9 @@ def cartridge(tag):
         struct.pack_into("<II", rom, literal, address, value)
         offset = literal - (len(code) * 4 + 8)
         code.extend([0xE59F2000 | offset, 0xE59F3000 | offset, store])
-    code.append(0xEAFFFFFE)
+    # The locked scheduler advances after an ARM branch to its own address.
+    # A NOP and a branch back to it keep both revisions inside the wait loop.
+    code.extend([0xE1A00000, 0xEAFFFFFD])
     struct.pack_into(f"<{len(code)}I", rom, 0, *code)
     rom[0xA0:0xAA] = b"DEATHPROBE"
     rom[0xAC:0xB3] = b"QAP101\x96"

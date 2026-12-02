@@ -53,6 +53,7 @@ internal class GameplayLoop(
         val video = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
         val pcm = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
         var lastControls: Controls? = null
+        var lastButtons: Int? = null
         var completed = 0
         var fresh = 0
         var guestCycles = 0L
@@ -73,7 +74,6 @@ internal class GameplayLoop(
                     continue
                 }
                 if (current != lastControls) {
-                    if (current.buttons != lastControls?.buttons) session.setButtonMask(current.buttons)
                     speed.setSpeed(current.speed)
                     audio.setSteadyMusicEnabled(current.audioMode == AudioPlaybackMode.SteadyMusic)
                     audio.setPlaybackRateMultiplier(
@@ -92,6 +92,11 @@ internal class GameplayLoop(
                 val count = if (unlimited) 1 else speed.stepsForWallSlots(wake.slotsDue)
                 repeat(count) {
                     if (!currentCoroutineContext().isActive) return null
+                    val buttons = controls().buttons
+                    if (buttons != lastButtons) {
+                        session.setButtonMask(buttons)
+                        lastButtons = buttons
+                    }
                     val stepStarted = System.nanoTime()
                     val result = session.stepGameplayFrame(video, pcm) ?: return null
                     val frame = result.frame

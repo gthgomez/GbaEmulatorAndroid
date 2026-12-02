@@ -145,12 +145,19 @@ class GameplayDocumentTest {
 
     private fun chooseDocument(name: String) {
         click("Open ROM") { it.text?.toString() == "Open ROM" }
-        click("document location menu") {
-            it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
-        }
-        tap("Downloads") { it.text?.toString() == "Downloads" }
-        requireNode("Downloads breadcrumb") {
-            it.viewIdResourceName?.substringAfterLast('/') == "breadcrumb_text" && it.text?.toString() == "Downloads"
+        fun downloadsBreadcrumb(node: AccessibilityNodeInfo) =
+            node.viewIdResourceName?.substringAfterLast('/') == "breadcrumb_text" && node.text?.toString() == "Downloads"
+        if (awaitNode(500, ::downloadsBreadcrumb) == null) {
+            click("document location menu") {
+                it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
+            }
+            requireNode("document location drawer") { it.viewIdResourceName?.substringAfterLast('/') == "roots_list" }
+            automation.waitForIdle(500, 5_000)
+            tap("Downloads location") { node ->
+                node.text?.toString() == "Downloads" && generateSequence(node.parent) { it.parent }
+                    .any { it.viewIdResourceName?.substringAfterLast('/') == "roots_list" }
+            }
+            requireNode("Downloads breadcrumb", ::downloadsBreadcrumb)
         }
         automation.waitForIdle(300, 5_000)
         val title = requireNode(name) { it.text?.toString() == name }
@@ -234,6 +241,8 @@ class GameplayDocumentTest {
 
     private fun requirePresentedBars(landscape: Boolean = false, first: Int = Color.RED, second: Int = Color.BLUE) {
         val deadline = SystemClock.uptimeMillis() + 12_000
+        var firstCount = 0
+        var secondCount = 0
         do {
             val image = automation.takeScreenshot()
             if (image != null) {
@@ -251,11 +260,14 @@ class GameplayDocumentTest {
                     }
                 }
                 image.recycle()
+                firstCount = firstPixels
+                secondCount = secondPixels
                 if (firstPixels > 3000 && secondPixels > 3000) return
             }
             SystemClock.sleep(150)
         } while (SystemClock.uptimeMillis() < deadline)
-        error("The presented surface never contained both colours of the legal Mode 3 fixture")
+        error("Mode 3 surface expected colours ${first.toUInt().toString(16)} and ${second.toUInt().toString(16)}, " +
+            "last sampled counts $firstCount and $secondCount, landscape=$landscape. ${windowControls()}")
     }
 
     private fun matchesColor(pixel: Int, expected: Int): Boolean =
@@ -280,18 +292,19 @@ class GameplayDocumentTest {
 
     private fun bitmapRom(): ByteArray {
         val rom = SyntheticRom.buildPersistenceTestRom()
-        // Same ARM program as the desktop synthetic-video fixture. The header
-        // and fake SRAM identifier are retained from the Android test ROM.
+        // Draw alternating Mode 3 pixels and latch colour changes from real GBA keypad input.
+        // The header and synthetic SRAM identifier are retained from the Android test ROM.
         val program = listOf(
             0xE3A00301u, 0xE3A01B01u, 0xE2811003u, 0xE1C010B0u,
             0xE3A02406u, 0xE3A0301Fu, 0xE3A04B1Fu, 0xE3A05000u,
-            0xE0C230B2u, 0xE0C240B2u, 0xE2855004u, 0xE3550B4Bu,
-            0x1AFFFFFAu,
-            // Poll the active-low KEYINPUT register. Latch green on A and yellow on Up.
-            0xE3A08301u, 0xE2888E13u, 0xE1D810B0u, // r8 = 0x04000130, ldrh r1, [r8]
+            0xE3A08301u, 0xE2888E13u,              // r8 = KEYINPUT at 0x04000130
+            // Poll before each pixel pair so a real press can latch during a redraw.
+            0xE1D810B0u,                           // ldrh r1, [r8] (word 10)
             0xE3110001u, 0x03A03E3Eu,              // tst A, moveq r3, #0x03E0
             0xE3110040u, 0x03A04E3Eu, 0x0384401Fu, // tst Up, r4 = 0x03FF
-            0xE3A02406u, 0xE3A05000u, 0xEAFFFFEFu, // reset VRAM cursor/count and redraw (word 8)
+            0xE0C230B2u, 0xE0C240B2u, 0xE2855004u, 0xE3550B4Bu,
+            0x1AFFFFF4u,                           // bne word 10
+            0xE3A02406u, 0xE3A05000u, 0xEAFFFFF1u, // reset VRAM cursor/count and redraw (word 10)
 
         )
         val buffer = ByteBuffer.wrap(rom).order(ByteOrder.LITTLE_ENDIAN)
