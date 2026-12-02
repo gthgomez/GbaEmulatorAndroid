@@ -97,6 +97,22 @@ class GameplayDocumentTest {
             requirePresentedBars(landscape = true, first = Color.GREEN)
             tap("landscape Up", 200) { it.contentDescription?.toString() == "D-pad Up" }
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
+
+            gamepadKey(KeyEvent.KEYCODE_BUTTON_START) {
+                requirePresentedBars(landscape = true, first = Color.MAGENTA, second = Color.YELLOW)
+            }
+            requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
+            gamepadKey(KeyEvent.KEYCODE_BUTTON_B)
+            requireNode("unsupported guest instruction") { it.text?.contains("(UnsupportedInstruction)") == true }
+            tap("A while stopped", 200) { it.contentDescription?.toString() == "A Button" }
+            gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
+            click("Restart stopped guest") { it.contentDescription?.toString() == "Restart" }
+            requirePresentedBars(landscape = true)
+            // A fresh input and its release distinguish the running guest from a retained surface.
+            gamepadKey(KeyEvent.KEYCODE_BUTTON_START) {
+                requirePresentedBars(landscape = true, first = Color.MAGENTA)
+            }
+            requirePresentedBars(landscape = true)
         } finally {
             if (rotated) automation.setRotation(priorRotation)
             context.contentResolver.delete(invalid, null, null)
@@ -275,7 +291,7 @@ class GameplayDocumentTest {
             kotlin.math.abs(Color.green(pixel) - Color.green(expected)) < 48 &&
             kotlin.math.abs(Color.blue(pixel) - Color.blue(expected)) < 48
 
-    private fun gamepadKey(code: Int) {
+    private fun gamepadKey(code: Int, whileHeld: () -> Unit = {}) {
         val start = SystemClock.uptimeMillis()
         fun send(action: Int) {
             val event = KeyEvent(start, SystemClock.uptimeMillis(), action, code, 0, 0,
@@ -285,6 +301,7 @@ class GameplayDocumentTest {
         send(KeyEvent.ACTION_DOWN)
         try {
             SystemClock.sleep(200)
+            whileHeld()
         } finally {
             send(KeyEvent.ACTION_UP)
         }
@@ -302,9 +319,13 @@ class GameplayDocumentTest {
             0xE1D810B0u,                           // ldrh r1, [r8] (word 10)
             0xE3110001u, 0x03A03E3Eu,              // tst A, moveq r3, #0x03E0
             0xE3110040u, 0x03A04E3Eu, 0x0384401Fu, // tst Up, r4 = 0x03FF
-            0xE0C230B2u, 0xE0C240B2u, 0xE2855004u, 0xE3550B4Bu,
-            0x1AFFFFF4u,                           // bne word 10
-            0xE3A02406u, 0xE3A05000u, 0xEAFFFFF1u, // reset VRAM cursor/count and redraw (word 10)
+            0xE3110002u, 0x0A00000Bu,              // B branches to the unsupported opcode at word 30
+            0xE1A06003u, 0xE3110008u,              // normally use r3; test Start
+            0x03A06B1Fu, 0x0386601Fu,              // magenta (0x7C1F) only while Start is held
+            0xE0C260B2u, 0xE0C240B2u, 0xE2855004u, 0xE3550B4Bu,
+            0x1AFFFFEEu,                           // bne word 10
+            0xE3A02406u, 0xE3A05000u, 0xEAFFFFEBu, // reset VRAM cursor/count and redraw (word 10)
+            0xEC000000u,                           // same explicit unsupported ARM opcode as program_harness_test
 
         )
         val buffer = ByteBuffer.wrap(rom).order(ByteOrder.LITTLE_ENDIAN)
