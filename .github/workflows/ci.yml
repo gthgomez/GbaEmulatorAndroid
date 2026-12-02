@@ -16,7 +16,7 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: 669da608b9b8b4ce5b295837f5636ea3068d4894
+            engine_revision: 7e50639958d3e4de93e324380ac23f9db3882140
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -132,17 +132,28 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
-          profile: Pixel_2
+          profile: pixel_2
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
           script: bash tools/run-apk-instrumentation.sh
+
+      - name: Preserve per-test instrumentation results
+        if: ${{ !cancelled() && (steps.android-runtime.outcome == 'success' || steps.android-runtime.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-runtime-${{ matrix.qualification }}-${{ github.sha }}
+          path: ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Collect emulator diagnostics after a runtime failure
         if: ${{ failure() && steps.android-runtime.outcome == 'failure' }}
         run: |
           mkdir -p "$RUNNER_TEMP/android-emulator-diagnostics"
-          adb devices -l > "$RUNNER_TEMP/android-emulator-diagnostics/devices.txt" 2>&1 || true
-          adb logcat -d -b all -t 2500 > "$RUNNER_TEMP/android-emulator-diagnostics/logcat.txt" 2>&1 || true
+          timeout 10s adb devices -l > "$RUNNER_TEMP/android-emulator-diagnostics/devices.txt" 2>&1 || true
+          if grep -qE '^emulator-[0-9]+[[:space:]]+device([[:space:]]|$)' "$RUNNER_TEMP/android-emulator-diagnostics/devices.txt"; then
+            timeout 15s adb -e logcat -d -b all -t 2500 > "$RUNNER_TEMP/android-emulator-diagnostics/logcat.txt" 2>&1 || true
+          fi
           cp "$RUNNER_TEMP/android-qualification/instrumentation-results.txt" "$RUNNER_TEMP/android-emulator-diagnostics/" 2>/dev/null || true
           find "$HOME/.android/avd" -type f -name '*.log' -exec cp --parents {} "$RUNNER_TEMP/android-emulator-diagnostics/" \; 2>/dev/null || true
           df -h > "$RUNNER_TEMP/android-emulator-diagnostics/disk.txt"

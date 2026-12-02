@@ -8,6 +8,15 @@ results="$qualification_dir/instrumentation-results.txt"
 
 adb install -r "$app_apk"
 adb install -r -t "$test_apk"
+for package in com.gba.emulator.shell.debug com.gba.emulator.shell.debug.test; do
+    installed_path="$(adb shell pm path "$package" | tr -d '\r')"
+    [[ "$installed_path" == package:/*/base.apk && "$installed_path" != *$'\n'* ]]
+    expected="$app_apk"
+    if [[ "$package" == *.test ]]; then expected="$test_apk"; fi
+    adb pull "${installed_path#package:}" "$qualification_dir/installed.apk" >/dev/null
+    cmp "$expected" "$qualification_dir/installed.apk"
+    sha256sum "$expected"
+done
 instrumentation="$(adb shell pm list instrumentation)"
 runner='com.gba.emulator.shell.debug.test/androidx.test.runner.AndroidJUnitRunner'
 printf '%s\n' "$instrumentation" | grep -Fq "instrumentation:$runner (target=com.gba.emulator.shell.debug)"
