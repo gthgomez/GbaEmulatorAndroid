@@ -4,9 +4,24 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Source CI run containing the packaged APKs
+        required: true
+      artifact_id:
+        description: APK pair artifact from that run
+        required: true
+      app_sha256:
+        description: Independently recorded application SHA-256
+        required: true
+      test_sha256:
+        description: Independently recorded instrumentation SHA-256
+        required: true
 
 jobs:
   build-and-test:
+    if: github.event_name != 'workflow_dispatch'
     name: Build + unit tests
     runs-on: ubuntu-latest
     strategy:
@@ -16,7 +31,7 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: 363046de2cba0682935abc87e95c1bd407db528f
+            engine_revision: e8846931e587f5fc222eabd3d8f7bac0890f3837
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -135,14 +150,16 @@ jobs:
           profile: pixel_2
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/run-apk-instrumentation.sh
+          script: bash tools/run-apk-instrumentation.sh --lifecycle
 
       - name: Preserve per-test instrumentation results
         if: ${{ !cancelled() && (steps.android-runtime.outcome == 'success' || steps.android-runtime.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: android-runtime-${{ matrix.qualification }}-${{ github.sha }}
-          path: ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+          path: |
+            ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+            ${{ runner.temp }}/android-qualification/process-save-results.txt
           if-no-files-found: warn
           retention-days: 14
 
@@ -168,6 +185,7 @@ jobs:
           retention-days: 7
 
   audio-queue:
+    if: github.event_name != 'workflow_dispatch'
     name: Native audio queue (${{ matrix.sanitizer }})
     runs-on: ubuntu-24.04
     strategy:
@@ -184,3 +202,49 @@ jobs:
             -fno-omit-frame-pointer -fno-sanitize-recover=all -fsanitize="$SANITIZER" \
             -Iapp/src/main/cpp app/src/test/cpp/stereo_pcm_queue_test.cpp -o "$RUNNER_TEMP/stereo-pcm-queue"
           "$RUNNER_TEMP/stereo-pcm-queue"
+
+  replay-packages:
+    if: github.event_name == 'workflow_dispatch'
+    name: Replay a previously packaged APK pair
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          artifact-ids: ${{ inputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/replay-source
+      - name: Bind the supplied pair to its independent hashes
+        env:
+          APP_SHA: ${{ inputs.app_sha256 }}
+          TEST_SHA: ${{ inputs.test_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$APP_SHA" =~ ^[a-f0-9]{64}$ && "$TEST_SHA" =~ ^[a-f0-9]{64}$ ]]
+          cd "$RUNNER_TEMP/replay-source"
+          printf '%s  %s\n' "$APP_SHA" app-debug.apk "$TEST_SHA" app-debug-androidTest.apk | sha256sum --strict --check
+          mkdir "$RUNNER_TEMP/android-qualification"
+          cp app-debug.apk app-debug-androidTest.apk "$RUNNER_TEMP/android-qualification/"
+          sudo chown "$USER":kvm /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          emulator-boot-timeout: 300
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
+          script: bash tools/run-apk-instrumentation.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: replay-${{ github.run_id }}-${{ inputs.artifact_id }}
+          path: ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+          if-no-files-found: warn

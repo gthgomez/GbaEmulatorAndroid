@@ -17,6 +17,10 @@ for package in com.gba.emulator.shell.debug com.gba.emulator.shell.debug.test; d
     cmp "$expected" "$qualification_dir/installed.apk"
     sha256sum "$expected"
 done
+lifecycle_status=0
+if [[ "${1:-}" == "--lifecycle" ]]; then
+    python3 tools/check-emulator-process-save.py 2>&1 | tee "$qualification_dir/process-save-results.txt" || lifecycle_status=$?
+fi
 instrumentation="$(adb shell pm list instrumentation)"
 runner='com.gba.emulator.shell.debug.test/androidx.test.runner.AndroidJUnitRunner'
 printf '%s\n' "$instrumentation" | grep -Fq "instrumentation:$runner (target=com.gba.emulator.shell.debug)"
@@ -58,3 +62,4 @@ if passed != expected:
     raise SystemExit(f"instrumentation reported unexpected passing tests: {sorted(passed - expected)}")
 print(f"Verified {len(passed)} passing instrumentation tests: {', '.join(sorted(passed))}")
 PY
+exit "$lifecycle_status"
