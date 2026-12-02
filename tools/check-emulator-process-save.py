@@ -17,14 +17,24 @@ def cartridge(tag):
     rom = bytearray(512)
     # On a clean boot store 0x31 in SRAM. Only a restored 0x31 produces 0x62.
     code = [0xE3A0040E, 0xE5D01000, 0xE3510031, 0x03A01062, 0x13A01031, 0xE5C01000]
-    # Enable visible mode 3 and route a repeating square wave to both speakers.
-    registers = [(0x04000000, 0x0403), (0x04000084, 0x0080), (0x04000080, 0x1177),
-                 (0x04000082, 0x0002), (0x04000062, 0xF080), (0x04000064, 0x8600)]
-    for i, (address, value) in enumerate(registers):
+    # Both engine revisions support timer-driven Direct Sound. DMA1 repeatedly
+    # sends the same four signed samples from work RAM to FIFO A on both speakers.
+    strh, str_word = 0xE1C230B0, 0xE5823000  # strh/str r3, [r2]
+    writes = [
+        (0x04000000, 0x0403, strh),           # visible Mode 3
+        (0x03000000, 0xC0C04040, str_word),   # square-wave samples
+        (0x04000084, 0x0080, strh),           # enable sound
+        (0x04000082, 0x0B04, strh),           # reset FIFO A, route to L/R, timer 0
+        (0x040000BC, 0x03000000, str_word),   # DMA1 source
+        (0x040000C0, 0x040000A0, str_word),   # DMA1 destination: FIFO A
+        (0x040000C4, 0xB7400004, str_word),   # four words, fixed addresses, repeat
+        (0x04000100, 0x0080F800, str_word),   # start timer 0 at 8,192 Hz
+    ]
+    for i, (address, value, store) in enumerate(writes):
         literal = 0x100 + 8 * i
         struct.pack_into("<II", rom, literal, address, value)
         offset = literal - (len(code) * 4 + 8)
-        code.extend([0xE59F2000 | offset, 0xE59F3000 | offset, 0xE1C230B0])
+        code.extend([0xE59F2000 | offset, 0xE59F3000 | offset, store])
     code.append(0xEAFFFFFE)
     struct.pack_into(f"<{len(code)}I", rom, 0, *code)
     rom[0xA0:0xAA] = b"DEATHPROBE"
@@ -79,7 +89,8 @@ def main():
                     break
                 time.sleep(0.5)
             else:
-                raise RuntimeError("Gameplay never reported a completed batch")
+                raise RuntimeError(f"Gameplay never reported a completed batch in pid {pid}. "
+                                   f"App log:\n{log[-3000:]}")
             shell("input", "keyevent", "KEYCODE_HOME")
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:

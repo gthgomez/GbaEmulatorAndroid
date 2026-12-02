@@ -149,7 +149,16 @@ class GameplayDocumentTest {
             it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
         }
         tap("Downloads") { it.text?.toString() == "Downloads" }
-        tap(name) { it.text?.toString() == name }
+        requireNode("Downloads breadcrumb") {
+            it.viewIdResourceName?.substringAfterLast('/') == "breadcrumb_text" && it.text?.toString() == "Downloads"
+        }
+        automation.waitForIdle(300, 5_000)
+        val title = requireNode(name) { it.text?.toString() == name }
+        // DocumentsUI handles accessibility activation on the RecyclerView item itself.
+        // The filename and thumbnail are separate descendants in its grid layout.
+        val row = generateSequence(title) { it.parent }
+            .first { it.viewIdResourceName?.substringAfterLast('/') == "item_root" }
+        assertTrue("Could not activate document $name", row.isEnabled && row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         // Some document providers select a row first and require a separate Open action.
         fun confirm(node: AccessibilityNodeInfo): Boolean = node.isEnabled &&
             (node.viewIdResourceName?.substringAfterLast('/') == "action_menu_select" ||
