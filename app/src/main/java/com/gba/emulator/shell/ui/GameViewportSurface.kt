@@ -215,8 +215,12 @@ fun GameViewportSurface(
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            SurfaceView(context).also { surfaceView ->
-                controller.bind(surfaceView)
+            SurfaceView(context).apply {
+                // Retain an input target in touch mode so the first D-pad press reaches gameplay.
+                isFocusableInTouchMode = true
+                isFocusedByDefault = true
+                controller.bind(this)
+                post { requestFocus() }
             }
         },
     )

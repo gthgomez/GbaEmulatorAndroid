@@ -25,7 +25,6 @@ internal class GameplayLoop(
     private val logger: PlaytestDataLogger,
 ) {
     data class Controls(
-        val buttons: Int = 0,
         val speed: PlaybackSpeedController.PlaybackSpeed = PlaybackSpeedController.PlaybackSpeed.One,
         val audioMode: AudioPlaybackMode = AudioPlaybackMode.Sync,
     )
@@ -45,6 +44,7 @@ internal class GameplayLoop(
         generation: Int,
         ignoreAbnormalStop: Boolean,
         controls: () -> Controls,
+        sampleButtons: () -> Int,
         reportSaveError: (Throwable) -> Unit,
         report: (Metrics) -> Unit,
     ): GbaRuntimeBridge.FrameResult? {
@@ -92,7 +92,7 @@ internal class GameplayLoop(
                 val count = if (unlimited) 1 else speed.stepsForWallSlots(wake.slotsDue)
                 repeat(count) {
                     if (!currentCoroutineContext().isActive) return null
-                    val buttons = controls().buttons
+                    val buttons = sampleButtons()
                     if (buttons != lastButtons) {
                         session.setButtonMask(buttons)
                         lastButtons = buttons

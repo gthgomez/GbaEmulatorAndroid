@@ -64,6 +64,7 @@ import com.gba.emulator.shell.AudioPlaybackMode
 import com.gba.emulator.shell.BuildConfig
 import com.gba.emulator.shell.EmulatorSession
 import com.gba.emulator.shell.GbaRuntimeBridge
+import com.gba.emulator.shell.GameplayKeypad
 import com.gba.emulator.shell.PlaybackSpeedController
 import com.gba.emulator.shell.PlaytestDataLogger
 import com.gba.emulator.shell.R
@@ -79,11 +80,11 @@ private const val PREFS_SPEED = "playback_speed"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GameScreen(
+internal fun GameScreen(
     session: EmulatorSession,
     romTitle: String,
     activeRoute: Boolean,
-    controllerMask: Int,
+    keypad: GameplayKeypad,
     onExit: () -> Unit,
 ) {
     var hasPresentedFrame by remember { mutableStateOf(false) }
@@ -93,12 +94,11 @@ fun GameScreen(
     var running by remember { mutableStateOf(true) }
     var ignoreAbnormalStop by remember { mutableStateOf(false) }
     var restartGeneration by remember { mutableIntStateOf(0) }
-    var buttonMask by remember { mutableIntStateOf(0) }
     var audioMode by remember { mutableStateOf(AudioPlaybackMode.Sync) }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     var playbackSpeed by remember { mutableStateOf(loadPersistedSpeed(prefs)) }
-    val controls by rememberUpdatedState(GameplayLoop.Controls(buttonMask or controllerMask, playbackSpeed, audioMode))
+    val controls by rememberUpdatedState(GameplayLoop.Controls(playbackSpeed, audioMode))
     val viewportController = remember { GameViewportSurfaceController() }
     val audioEngine = remember { ApuAudioEngine() }
     val emulation = remember {
@@ -123,10 +123,13 @@ fun GameScreen(
 
     DisposableEffect(lifecycleOwner, session) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) buttonMask = 0
+            if (event == Lifecycle.Event.ON_PAUSE) keypad.clear()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            keypad.clear()
+        }
     }
 
     SideEffect {
@@ -214,7 +217,7 @@ fun GameScreen(
             val failure = withContext(emulation) {
                 GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
                     .run(
-                        romTitle, restartGeneration, ignoreAbnormalStop, { controls },
+                        romTitle, restartGeneration, ignoreAbnormalStop, { controls }, keypad::sampleFrame,
                         reportSaveError = { failure ->
                             Log.w(LOG_TAG, "Cartridge save could not be written", failure)
                             scope.launch { overlayText = "Cartridge save could not be written. ${failure.message}" }
@@ -453,7 +456,7 @@ fun GameScreen(
         val touchControls: @Composable () -> Unit = {
             TouchGameControls(
                 enabled = hasPresentedFrame,
-                onMaskChanged = { buttonMask = it },
+                onMaskChanged = keypad::setTouch,
                 modifier = Modifier.background(FlowframeColors.PlayStageBlack),
             )
         }

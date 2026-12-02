@@ -34,7 +34,8 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val gameplay by viewModels<GameplayViewModel>()
-    private val controller = ControllerInput()
+    private val keypad = GameplayKeypad()
+    private val controller = ControllerInput(keypad::setController)
 
     override fun onStart() {
         super.onStart()
@@ -44,12 +45,16 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(controller)
         controller.clear()
+        keypad.clear()
         super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) controller.clear()
+        if (!hasFocus) {
+            controller.clear()
+            keypad.clear()
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
@@ -135,7 +140,7 @@ class MainActivity : ComponentActivity() {
                                 session = session,
                                 romTitle = currentRoute.title,
                                 activeRoute = route == currentRoute,
-                                controllerMask = controller.mask,
+                                keypad = keypad,
                                 onExit = {
                                     controller.clear()
                                     route = AppRoute.Home

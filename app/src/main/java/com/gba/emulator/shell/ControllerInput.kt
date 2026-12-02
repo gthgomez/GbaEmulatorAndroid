@@ -4,16 +4,11 @@ import android.hardware.input.InputManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
 
-internal class ControllerInput : InputManager.InputDeviceListener {
+internal class ControllerInput(private val onMaskChanged: (Int) -> Unit) : InputManager.InputDeviceListener {
     private data class Pad(var keys: Int = 0, var axes: Int = 0)
 
     private val pads = mutableMapOf<Int, Pad>()
-    var mask by mutableIntStateOf(0)
-        private set
 
     fun key(event: KeyEvent): Boolean {
         if (!event.isFromSource(InputDevice.SOURCE_GAMEPAD) &&
@@ -57,12 +52,12 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     }
 
     private fun updateMask() {
-        mask = pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes }
+        onMaskChanged(pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes })
     }
 
     fun clear() {
         pads.clear()
-        mask = 0
+        onMaskChanged(0)
     }
 
     override fun onInputDeviceAdded(deviceId: Int) = Unit

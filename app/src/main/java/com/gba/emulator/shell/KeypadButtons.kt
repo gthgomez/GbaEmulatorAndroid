@@ -15,3 +15,32 @@ object KeypadButtons {
 
     fun combine(pressed: Set<Int>): Int = pressed.fold(0) { mask, bit -> mask or bit }
 }
+
+/** Deliver touch and controller transitions in order, even when a native frame outlasts a tap. */
+internal class GameplayKeypad {
+    private var touch = 0
+    private var controller = 0
+    private val pending = ArrayDeque<Int>()
+
+    @Synchronized fun setTouch(mask: Int) = publish(mask, controller)
+    @Synchronized fun setController(mask: Int) = publish(touch, mask)
+
+    private fun publish(nextTouch: Int, nextController: Int) {
+        val previous = touch or controller
+        touch = nextTouch
+        controller = nextController
+        val current = touch or controller
+        if (current == previous) return
+        // Bound input latency if a suspended or stalled renderer receives a burst of events.
+        if (pending.size == 8) pending.clear()
+        pending.addLast(current)
+    }
+
+    @Synchronized fun sampleFrame(): Int = pending.removeFirstOrNull() ?: (touch or controller)
+
+    @Synchronized fun clear() {
+        touch = 0
+        controller = 0
+        pending.clear()
+    }
+}
