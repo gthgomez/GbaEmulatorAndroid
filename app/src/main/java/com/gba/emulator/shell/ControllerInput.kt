@@ -5,12 +5,28 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 
-internal class ControllerInput(private val onMaskChanged: (Int) -> Unit) : InputManager.InputDeviceListener {
+internal class ControllerInput : InputManager.InputDeviceListener {
     private data class Pad(var keys: Int = 0, var axes: Int = 0)
 
     private val pads = mutableMapOf<Int, Pad>()
+    private var target: GameplayKeypad? = null
+
+    fun attach(keypad: GameplayKeypad) {
+        target?.setAccepting(false)
+        pads.clear()
+        target = keypad
+        keypad.setAccepting(true)
+    }
+
+    fun detach(keypad: GameplayKeypad) {
+        if (target !== keypad) return
+        keypad.setAccepting(false)
+        pads.clear()
+        target = null
+    }
 
     fun key(event: KeyEvent): Boolean {
+        if (target == null) return false
         if (!event.isFromSource(InputDevice.SOURCE_GAMEPAD) &&
             !event.isFromSource(InputDevice.SOURCE_DPAD) &&
             !event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false
@@ -35,6 +51,7 @@ internal class ControllerInput(private val onMaskChanged: (Int) -> Unit) : Input
     }
 
     fun motion(event: MotionEvent): Boolean {
+        if (target == null) return false
         if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
         val pad = pads.getOrPut(event.deviceId) { Pad() }
         pad.axes = axis(event.getAxisValue(MotionEvent.AXIS_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
@@ -52,12 +69,12 @@ internal class ControllerInput(private val onMaskChanged: (Int) -> Unit) : Input
     }
 
     private fun updateMask() {
-        onMaskChanged(pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes })
+        target?.setController(pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes })
     }
 
     fun clear() {
         pads.clear()
-        onMaskChanged(0)
+        target?.clear()
     }
 
     override fun onInputDeviceAdded(deviceId: Int) = Unit

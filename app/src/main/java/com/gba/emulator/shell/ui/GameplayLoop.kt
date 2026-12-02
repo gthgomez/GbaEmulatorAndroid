@@ -7,6 +7,7 @@ import com.gba.emulator.shell.BuildConfig
 import com.gba.emulator.shell.EmulationFramePacer
 import com.gba.emulator.shell.EmulatorSession
 import com.gba.emulator.shell.GbaRuntimeBridge
+import com.gba.emulator.shell.GameplayKeypad
 import com.gba.emulator.shell.PlaybackSpeedController
 import com.gba.emulator.shell.PlaytestDataLogger
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +45,7 @@ internal class GameplayLoop(
         generation: Int,
         ignoreAbnormalStop: Boolean,
         controls: () -> Controls,
-        sampleButtons: () -> Int,
+        keypad: GameplayKeypad,
         reportSaveError: (Throwable) -> Unit,
         report: (Metrics) -> Unit,
     ): GbaRuntimeBridge.FrameResult? {
@@ -53,7 +54,6 @@ internal class GameplayLoop(
         val video = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
         val pcm = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
         var lastControls: Controls? = null
-        var lastButtons: Int? = null
         var completed = 0
         var fresh = 0
         var guestCycles = 0L
@@ -92,13 +92,8 @@ internal class GameplayLoop(
                 val count = if (unlimited) 1 else speed.stepsForWallSlots(wake.slotsDue)
                 repeat(count) {
                     if (!currentCoroutineContext().isActive) return null
-                    val buttons = sampleButtons()
-                    if (buttons != lastButtons) {
-                        session.setButtonMask(buttons)
-                        lastButtons = buttons
-                    }
                     val stepStarted = System.nanoTime()
-                    val result = session.stepGameplayFrame(video, pcm) ?: return null
+                    val result = session.stepGameplayFrame(keypad, video, pcm) ?: return null
                     val frame = result.frame
                     val stepMillis = (System.nanoTime() - stepStarted) / 1_000_000.0
                     guestCycles += frame.schedulerCyclesDelta
@@ -143,7 +138,7 @@ internal class GameplayLoop(
                 if (unlimited) yield()
             }
         } finally {
-            session.setButtonMask(0)
+            session.releaseGameplayKeypad(keypad)
             audio.stop()
             logger.close()
             withContext(NonCancellable + Dispatchers.IO) { session.notifyEmulationPaused() }

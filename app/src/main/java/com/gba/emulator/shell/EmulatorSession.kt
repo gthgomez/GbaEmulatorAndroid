@@ -13,6 +13,8 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
     private var handle: Long = 0L
     private val lock = Any()
     private val closed = AtomicBoolean(false)
+    private var gameplayKeypad: GameplayKeypad? = null
+    private var appliedButtonMask: Int? = null
 
     private var persistedSave: ByteArray? = null
     private var lastLoadedRom: RomLoader.LoadedRom? = null
@@ -59,6 +61,8 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
     fun destroy(): Result<Unit> = synchronized(lock) {
         val persisted = runCatching { flushCartridgeSaveLocked() }
         closed.set(true)
+        gameplayKeypad?.setAccepting(false)
+        gameplayKeypad = null
         if (handle != 0L) {
             GbaRuntimeBridge.nativeDestroy(handle)
             handle = 0L
@@ -119,6 +123,9 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             val saved = restore ?: identity?.let { GbaRuntimeBridge.exportCartridgeSave(next) }
             if (handle != 0L) GbaRuntimeBridge.nativeDestroy(handle)
             handle = next
+            gameplayKeypad?.setAccepting(false)
+            gameplayKeypad = null
+            appliedButtonMask = null
             lastLoadedRom = loaded
             romWithSaveError = null
             persistedSave = saved
@@ -154,7 +161,9 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             if (closed.get() || handle == 0L) {
                 return GbaRuntimeBridge.RuntimeStatus.InvalidArgument
             }
-            return GbaRuntimeBridge.setButtonMask(handle, mask)
+            val status = GbaRuntimeBridge.setButtonMask(handle, mask)
+            appliedButtonMask = if (status == GbaRuntimeBridge.RuntimeStatus.Ok) mask else null
+            return status
         }
     }
 
@@ -236,6 +245,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
                     store.retainPrevious(identity, previous)
                 }
             }
+            appliedButtonMask = null
             return GbaRuntimeBridge.loadSaveState(handle, stateBytes)
         }
     }
@@ -257,6 +267,31 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         val frame: GbaRuntimeBridge.FrameResult,
         val audioBatchSize: Int,
     )
+
+    internal fun stepGameplayFrame(keypad: GameplayKeypad, pixels: ShortArray, audio: ShortArray): GameplayStep? =
+        synchronized(lock) {
+            if (closed.get() || handle == 0L) return@synchronized null
+            val mask = keypad.sampleFrame() ?: return@synchronized null
+            if (gameplayKeypad !== keypad) {
+                gameplayKeypad?.setAccepting(false)
+                gameplayKeypad = keypad
+            }
+            if (mask != appliedButtonMask) {
+                val status = setButtonMask(mask)
+                check(status == GbaRuntimeBridge.RuntimeStatus.Ok) { "Runtime rejected gameplay keypad mask $mask ($status)" }
+            }
+            stepGameplayFrame(pixels, audio)
+        }
+
+    internal fun releaseGameplayKeypad(keypad: GameplayKeypad) {
+        synchronized(lock) {
+            keypad.setAccepting(false)
+            if (gameplayKeypad === keypad) {
+                if (appliedButtonMask != 0) setButtonMask(0)
+                gameplayKeypad = null
+            }
+        }
+    }
 
     fun stepGameplayFrame(
         pixelsDest: ShortArray,

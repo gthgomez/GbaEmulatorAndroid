@@ -23,6 +23,33 @@ class NativeRuntimeTest {
         assertTrue(runtime.summary, runtime.passed)
         val persistence = PersistenceSelfTest.run()
         assertTrue(persistence.summary, persistence.passed)
+        verifyRetiredKeypadCannotReleaseHeldButtons()
+    }
+
+    private fun verifyRetiredKeypadCannotReleaseHeldButtons() {
+        val bytes = SyntheticRom.buildPersistenceTestRom()
+        val cartridge = RomLoader.LoadedRom(bytes, "keypad.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow())
+        val session = EmulatorSession()
+        val pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
+        val audio = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
+        val previous = GameplayKeypad().apply { setAccepting(true) }
+        val current = GameplayKeypad().apply { setAccepting(true) }
+        try {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(cartridge))
+            checkNotNull(session.stepGameplayFrame(previous, pixels, audio))
+            current.setController(KeypadButtons.A)
+            checkNotNull(session.stepGameplayFrame(current, pixels, audio))
+            val held = checkNotNull(session.encodeSaveState()).bytes
+            session.releaseGameplayKeypad(previous)
+            assertNull(session.stepGameplayFrame(previous, pixels, audio))
+            assertArrayEquals(held, checkNotNull(session.encodeSaveState()).bytes)
+            session.releaseGameplayKeypad(current)
+            assertTrue("The current owner's release must clear the native held key",
+                !held.contentEquals(checkNotNull(session.encodeSaveState()).bytes))
+        } finally {
+            session.destroy().getOrThrow()
+        }
     }
 
     @Test

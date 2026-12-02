@@ -18,6 +18,7 @@ object KeypadButtons {
 
 /** Deliver touch and controller transitions in order, even when a native frame outlasts a tap. */
 internal class GameplayKeypad {
+    private var accepting = false
     private var touch = 0
     private var controller = 0
     private val pending = ArrayDeque<Int>()
@@ -26,21 +27,33 @@ internal class GameplayKeypad {
     @Synchronized fun setController(mask: Int) = publish(touch, mask)
 
     private fun publish(nextTouch: Int, nextController: Int) {
+        if (!accepting) return
         val previous = touch or controller
         touch = nextTouch
         controller = nextController
         val current = touch or controller
         if (current == previous) return
-        // Bound input latency if a suspended or stalled renderer receives a burst of events.
-        if (pending.size == 8) pending.clear()
+        // If a ninth transition arrives before a guest frame drains the eight queued
+        // states, resynchronize with the latest physical mask instead of replaying a backlog.
+        if (pending.size == MAX_PENDING_STATES) pending.clear()
         pending.addLast(current)
     }
 
-    @Synchronized fun sampleFrame(): Int = pending.removeFirstOrNull() ?: (touch or controller)
+    @Synchronized fun sampleFrame(): Int? =
+        if (accepting) pending.removeFirstOrNull() ?: (touch or controller) else null
+
+    @Synchronized fun setAccepting(enabled: Boolean) {
+        clear()
+        accepting = enabled
+    }
 
     @Synchronized fun clear() {
         touch = 0
         controller = 0
         pending.clear()
+    }
+
+    private companion object {
+        const val MAX_PENDING_STATES = 8
     }
 }

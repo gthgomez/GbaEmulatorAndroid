@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.gba.emulator.shell.ApuAudioEngine
 import com.gba.emulator.shell.AudioPlaybackMode
 import com.gba.emulator.shell.BuildConfig
+import com.gba.emulator.shell.ControllerInput
 import com.gba.emulator.shell.EmulatorSession
 import com.gba.emulator.shell.GbaRuntimeBridge
 import com.gba.emulator.shell.GameplayKeypad
@@ -84,7 +86,7 @@ internal fun GameScreen(
     session: EmulatorSession,
     romTitle: String,
     activeRoute: Boolean,
-    keypad: GameplayKeypad,
+    controller: ControllerInput,
     onExit: () -> Unit,
 ) {
     var hasPresentedFrame by remember { mutableStateOf(false) }
@@ -118,17 +120,20 @@ internal fun GameScreen(
     val activity = context.findActivity()
     val window = activity?.window
     val lifecycleOwner = LocalLifecycleOwner.current
+    val keypad = remember(session, running, lifecycleOwner, ignoreAbnormalStop, restartGeneration, activeRoute) {
+        GameplayKeypad()
+    }
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val pausedByLifecycle = !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
-    DisposableEffect(lifecycleOwner, session) {
+    DisposableEffect(lifecycleOwner, keypad) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) keypad.clear()
+            if (event == Lifecycle.Event.ON_PAUSE) controller.detach(keypad)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            keypad.clear()
+            controller.detach(keypad)
         }
     }
 
@@ -211,18 +216,23 @@ internal fun GameScreen(
         }
     }
 
-    LaunchedEffect(session, running, lifecycleOwner, ignoreAbnormalStop, restartGeneration, activeRoute) {
+    LaunchedEffect(keypad) {
         if (!running || !activeRoute) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val failure = withContext(emulation) {
-                GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
-                    .run(
-                        romTitle, restartGeneration, ignoreAbnormalStop, { controls }, keypad::sampleFrame,
-                        reportSaveError = { failure ->
-                            Log.w(LOG_TAG, "Cartridge save could not be written", failure)
-                            scope.launch { overlayText = "Cartridge save could not be written. ${failure.message}" }
-                        },
-                    ) { updates.trySend(it) }
+            controller.attach(keypad)
+            val failure = try {
+                withContext(emulation) {
+                    GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
+                        .run(
+                            romTitle, restartGeneration, ignoreAbnormalStop, { controls }, keypad,
+                            reportSaveError = { error ->
+                                Log.w(LOG_TAG, "Cartridge save could not be written", error)
+                                scope.launch { overlayText = "Cartridge save could not be written. ${error.message}" }
+                            },
+                        ) { updates.trySend(it) }
+                }
+            } finally {
+                controller.detach(keypad)
             } ?: return@repeatOnLifecycle
             overlayText = if (failure.status != GbaRuntimeBridge.RuntimeStatus.Ok) {
                 String.format(runtimeErrorTemplate, failure.status.name)
@@ -273,6 +283,7 @@ internal fun GameScreen(
                 IconButton(
                     onClick = {
                         if (!running && overlayText.isEmpty()) return@IconButton
+                        controller.detach(keypad)
                         running = false
                         overlayText = ""
                         scope.launch {
@@ -454,11 +465,13 @@ internal fun GameScreen(
         }
 
         val touchControls: @Composable () -> Unit = {
-            TouchGameControls(
-                enabled = hasPresentedFrame,
-                onMaskChanged = keypad::setTouch,
-                modifier = Modifier.background(FlowframeColors.PlayStageBlack),
-            )
+            key(keypad, pausedByLifecycle) {
+                TouchGameControls(
+                    enabled = hasPresentedFrame && running && activeRoute && !pausedByLifecycle,
+                    onMaskChanged = keypad::setTouch,
+                    modifier = Modifier.background(FlowframeColors.PlayStageBlack),
+                )
+            }
         }
 
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
