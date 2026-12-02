@@ -134,7 +134,7 @@ fun TouchGameControls(
             )
         }
 
-        // Row 2: D-pad / Select-Start / Actions
+        // Keep the directional pad and action buttons available on narrow windows.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -149,40 +149,37 @@ fun TouchGameControls(
                 rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect }
             )
-
-            // Select & Start central row
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 40.dp)
-            ) {
-                ControlButton(
-                    label = "SELECT",
-                    bit = KeypadButtons.SELECT,
-                    isPressed = pressedButtons.value.contains(KeypadButtons.SELECT),
-                    rootCoordinates = rootCoordinates,
-                    onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
-                    modifier = Modifier.size(width = 68.dp, height = 24.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentDesc = "Select Button"
-                )
-                ControlButton(
-                    label = "START",
-                    bit = KeypadButtons.START,
-                    isPressed = pressedButtons.value.contains(KeypadButtons.START),
-                    rootCoordinates = rootCoordinates,
-                    onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
-                    modifier = Modifier.size(width = 68.dp, height = 24.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentDesc = "Start Button"
-                )
-            }
-
-            // Action Cluster (Diagonal A/B)
             ActionClusterDiagonal(
                 pressedButtons = pressedButtons.value,
                 rootCoordinates = rootCoordinates,
                 onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect }
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            ControlButton(
+                label = "SELECT",
+                bit = KeypadButtons.SELECT,
+                isPressed = pressedButtons.value.contains(KeypadButtons.SELECT),
+                rootCoordinates = rootCoordinates,
+                onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
+                modifier = Modifier.size(width = 68.dp, height = 24.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentDesc = "Select Button"
+            )
+            ControlButton(
+                label = "START",
+                bit = KeypadButtons.START,
+                isPressed = pressedButtons.value.contains(KeypadButtons.START),
+                rootCoordinates = rootCoordinates,
+                onBoundsChanged = { bit, rect -> buttonBounds[bit] = rect },
+                modifier = Modifier.size(width = 68.dp, height = 24.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentDesc = "Start Button"
             )
         }
     }

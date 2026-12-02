@@ -241,10 +241,12 @@ jobs:
           profile: pixel_2
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/run-apk-instrumentation.sh
+          script: bash tools/run-apk-instrumentation.sh --lifecycle
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: replay-${{ github.run_id }}-${{ inputs.artifact_id }}
-          path: ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+          path: |
+            ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+            ${{ runner.temp }}/android-qualification/process-save-results.txt
           if-no-files-found: warn

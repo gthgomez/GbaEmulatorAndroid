@@ -20,6 +20,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,22 +73,49 @@ class GameplayDocumentTest {
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
 
+            click("Restart before backgrounding") { it.contentDescription?.toString() == "Restart" }
+            requirePresentedBars()
+            gamepadKey(KeyEvent.KEYCODE_BUTTON_A)
+            requirePresentedBars(first = Color.GREEN)
             val appTask = checkNotNull(context.getSystemService(ActivityManager::class.java))
                 .appTasks.first { it.taskInfo.topActivity?.packageName == context.packageName }
             assertTrue("The app could not be backgrounded", automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            SystemClock.sleep(750)
+            awaitActivityStage(Stage.STOPPED)
             appTask.moveToFront()
+            awaitActivityStage(Stage.RESUMED)
             requireNode("game after app resume") { it.text?.toString() == "PERSISTTEST" }
+            requirePresentedBars(first = Color.GREEN)
+            gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
 
             rotated = automation.setRotation(UiAutomation.ROTATION_FREEZE_90)
             assertTrue("The test display could not rotate", rotated)
+            requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
+            click("Restart in landscape") { it.contentDescription?.toString() == "Restart" }
+            requirePresentedBars(landscape = true)
+            tap("landscape A", 200) { it.contentDescription?.toString() == "A Button" }
+            requirePresentedBars(landscape = true, first = Color.GREEN)
+            tap("landscape Up", 200) { it.contentDescription?.toString() == "D-pad Up" }
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
         } finally {
             if (rotated) automation.setRotation(priorRotation)
             context.contentResolver.delete(invalid, null, null)
             valid?.let { context.contentResolver.delete(it, null, null) }
         }
+    }
+
+    private fun awaitActivityStage(stage: Stage) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            var reached = false
+            instrumentation.runOnMainSync {
+                reached = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(stage)
+                    .any { it is MainActivity }
+            }
+            if (reached) return
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("MainActivity did not reach $stage")
     }
 
     private fun launchApp() {
@@ -119,7 +148,7 @@ class GameplayDocumentTest {
         click("document location menu") {
             it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
         }
-        click("Downloads") { it.text?.toString() == "Downloads" }
+        tap("Downloads") { it.text?.toString() == "Downloads" }
         tap(name) { it.text?.toString() == name }
         // Some document providers select a row first and require a separate Open action.
         fun confirm(node: AccessibilityNodeInfo): Boolean = node.isEnabled &&

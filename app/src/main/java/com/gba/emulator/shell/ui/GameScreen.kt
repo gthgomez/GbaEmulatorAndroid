@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -459,12 +460,17 @@ fun GameScreen(
 
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             if (maxWidth > maxHeight) {
+                val optionsHeight = maxHeight * 0.32f
                 Row(Modifier.fillMaxSize()) {
-                    viewport(Modifier.weight(1f).fillMaxHeight())
-                    Column(Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                        playbackOptions()
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        viewport(Modifier.weight(1f))
+                        Column(Modifier.heightIn(max = optionsHeight).verticalScroll(rememberScrollState())) {
+                            playbackOptions()
+                            status()
+                        }
+                    }
+                    Box(Modifier.weight(1.1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                         touchControls()
-                        status()
                     }
                 }
             } else {

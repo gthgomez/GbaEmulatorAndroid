@@ -40,8 +40,12 @@ def main():
     adb = ["adb", "-s", serial]
 
     def shell(*args, check=True, data=None):
-        return subprocess.run(adb + ["shell", "-T", shlex.join(args)], input=data,
-                              capture_output=True, check=check, timeout=20)
+        result = subprocess.run(adb + ["shell", "-T", shlex.join(args)], input=data,
+                                capture_output=True, timeout=20)
+        if check and result.returncode:
+            raise RuntimeError(f"Android command {args!r} failed ({result.returncode}): "
+                               + result.stderr.decode(errors="replace"))
+        return result
 
     if not serial.startswith("emulator-") or shell("getprop", "ro.kernel.qemu").stdout.strip() != b"1":
         raise RuntimeError("This process-termination probe requires a disposable emulator")
@@ -54,11 +58,11 @@ def main():
     shell("run-as", PACKAGE, "test", "!", "-e", FIXTURE)
     shell("run-as", PACKAGE, "test", "!", "-e", save)
     shell("am", "force-stop", PACKAGE)
-    temp = f"cache/{tag}.gba"
-    shell("run-as", PACKAGE, "sh", "-c", f"set -C; cat > {temp}", data=rom)
+    # Noclobber opens this regular file exclusively. App SELinux contexts can forbid hard links.
+    shell("run-as", PACKAGE, "sh", "-c", f"set -C; cat > {FIXTURE}", data=rom)
     try:
-        # ln refuses an existing destination, including a racing writer.
-        shell("run-as", PACKAGE, "ln", temp, FIXTURE)
+        if shell("run-as", PACKAGE, "cat", FIXTURE).stdout != rom:
+            raise RuntimeError("Process probe cartridge did not round-trip through the app cache")
         pids = []
         for marker in (0x31, 0x62):
             shell("am", "start", "-W", "-n", PACKAGE + "/com.gba.emulator.shell.MainActivity")
@@ -94,11 +98,8 @@ def main():
                 raise RuntimeError("The target process survived the requested stop")
         print("PASS: two cold processes, two guest-written markers, two verified SRAM files")
     finally:
-        # Remove only our link, even if another process replaced the normal cache file.
-        same = shell("run-as", PACKAGE, "test", temp, "-ef", FIXTURE, check=False)
-        if same.returncode == 0:
+        if shell("run-as", PACKAGE, "cat", FIXTURE, check=False).stdout == rom:
             shell("run-as", PACKAGE, "rm", FIXTURE)
-        shell("run-as", PACKAGE, "rm", temp)
 
 
 if __name__ == "__main__":
