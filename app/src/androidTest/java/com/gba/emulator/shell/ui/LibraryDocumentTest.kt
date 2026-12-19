@@ -73,6 +73,7 @@ class LibraryDocumentTest {
             assertTrue(shelf.readGame(changed, id).isFailure)
             assertEquals(original.toString(), shelf.games().single().uri)
             val moved = create(bytes)
+            assertEquals(id, shelf.readGame(moved, id).getOrThrow().sha256)
             val duplicate = create(bytes)
             val outcome = runBlocking {
                 shelf.indexDocuments(listOf(original, moved, ungranted, duplicate), retained = false)
