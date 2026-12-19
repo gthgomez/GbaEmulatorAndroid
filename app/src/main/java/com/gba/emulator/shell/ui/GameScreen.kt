@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -328,6 +329,7 @@ internal fun GameScreen(
                     Modifier.size(48.dp)
                         .semantics {
                             contentDescription = "Hold for double speed at 1×"
+                            stateDescription = "Playback ${playbackSpeed.label}"
                             if (!acceptingInput) disabled()
                         }
                         .pointerInput(acceptingInput) {

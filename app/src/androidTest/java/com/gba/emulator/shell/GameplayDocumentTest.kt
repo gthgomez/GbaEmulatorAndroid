@@ -76,10 +76,19 @@ class GameplayDocumentTest {
             requireNode("paused menu") { it.text?.toString() == "Paused" }
             click("1× playback") { it.contentDescription?.toString() == "Play at normal speed, 1 times" }
             click("Resume at normal speed") { it.isEnabled && it.text?.toString() == "Resume" }
-            val boost = boundsOf("Hold for double speed at 1×")
+            val boostLabel = "Hold for double speed at 1×"
+            fun requireSpeed(speed: String) {
+                requireNode("active playback $speed") {
+                    it.contentDescription?.toString() == boostLabel && it.stateDescription?.toString() == "Playback $speed"
+                }
+            }
+            requireSpeed("1×")
+            val boost = boundsOf(boostLabel)
             withPointers(listOf(boost.centerX() to boost.centerY())) {
+                requireSpeed("2×")
                 requireNode("temporary speed while held") { it.text?.toString() in listOf("2×", "2x") }
             }
+            requireSpeed("1×")
             automation.waitForIdle(300, 5_000)
             assertTrue("Cancelling a hold must release fast-forward",
                 awaitNode(250) { it.text?.toString() in listOf("2×", "2x") } == null)
