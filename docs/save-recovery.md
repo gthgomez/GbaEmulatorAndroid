@@ -2,6 +2,10 @@
 
 Use the game's own save command, then pause and wait for the pause controls to become available. If you see a save error, keep the app installed and open. Check available storage, clear space outside this app and retry. A save is only durable after its write succeeds.
 
+If the app reports another save in progress, pause the other session and retry after it finishes. A conflicting newer save stays on disk. Export the current progress to a separate document before reopening a game that has changed elsewhere.
+
+For private saves, the app syncs the temporary file, verifies its contents, publishes it by atomic rename and syncs the directory. After a crash it ignores incomplete temporary files and removes them under a writer lock on the next transaction. A document provider controls how exported files are stored. Keep independent backups even after a successful export.
+
 ## Before an update
 
 1. Return to the library with your game loaded. In **Saves & States**, export a cartridge backup to a new local document outside the app's private storage. Keep the earlier backup too. The app reads back the document to check it.
@@ -11,7 +15,7 @@ Use the game's own save command, then pause and wait for the pause controls to b
 
 ## Recovery
 
-Use **Export recovery copy** to select an earlier dated backup. Automatic rotation keeps up to five previous cartridge generations in normal operation. Before the first load of an existing cartridge save on an engine revision, the app retains a separate validated copy. Copies made before imports and restores are also separate. Identical restore backups share a file.
+Use **Export recovery copy** to select an earlier dated backup. Automatic rotation keeps up to five distinct previous cartridge payloads after a successful write. Identical retry backups share one file. A failed write can leave one extra automatic backup until a successful retry. Before the first load of an existing cartridge save on an engine revision, the app retains a separate validated copy. Copies made before imports and restores are also separate. Identical restore backups share a file.
 
 With a healthy cartridge, select the cartridge import action and choose a matching `.gbsv` document. A successful import restarts the game so its old working memory cannot overwrite the restored data. If opening the game reports damaged cartridge data, select the affected game again and use the restore action for a matching backup. Damaged copies are retained for investigation. A legacy raw save has no game identity or checksum. Only use the explicit legacy import with a known matching backup.
 

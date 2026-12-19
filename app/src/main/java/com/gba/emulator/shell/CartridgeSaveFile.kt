@@ -76,9 +76,9 @@ internal class CartridgeSaveStore(filesDir: File) {
 
     // First load after an engine change. Never migrate the primary in place.
     // A failed or interrupted copy leaves the original untouched for retry.
-    fun readForEngine(identity: CartridgeSaveIdentity, engine: String): ByteArray? = synchronized(writeLock) {
+    fun readForEngine(identity: CartridgeSaveIdentity, engine: String): ByteArray? = withSaveLock(directory) {
         require(engine.matches(Regex("[0-9a-f]{40}")))
-        val original = readFile(identity) ?: return@synchronized null
+        val original = readFile(identity) ?: return@withSaveLock null
         val payload = CartridgeSaveFile.decode(identity, original)
         val copy = recovery.directory(identity.romSha256, "Cartridge", "upgrade")
             .resolve(engine).resolve("previous")
@@ -87,7 +87,7 @@ internal class CartridgeSaveStore(filesDir: File) {
                 CartridgeSaveFile.decode(identity, Files.newInputStream(copy).use {
                     it.readSaveBytes(CartridgeSaveFile.MAX_BYTES)
                 })
-                return@synchronized payload
+                return@withSaveLock payload
             } catch (_: IOException) {
                 recovery.quarantine(identity, copy)
             }
@@ -110,21 +110,28 @@ internal class CartridgeSaveStore(filesDir: File) {
     fun read(identity: CartridgeSaveIdentity): ByteArray? =
         readFile(identity)?.let { CartridgeSaveFile.decode(identity, it) }
 
-    fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) = synchronized(writeLock) {
+    fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) = withSaveLock(directory) {
         val previous = read(identity)
         if (previous != null && expectedPrevious?.contentEquals(previous) != true) {
+            // A failed directory sync may have exposed the complete new file.
+            // An identical retry can finish the sync without replacing anything.
+            if (previous.contentEquals(payload)) {
+                syncSaveDirectory(directory)
+                return@withSaveLock
+            }
             throw IOException("Cartridge save on disk changed after the game loaded")
         }
         val replacement = CartridgeSaveFile.encode(identity, payload)
-        if (previous != null) recovery.rotate(identity, CartridgeSaveFile.encode(identity, previous))
+        val retained = previous?.let { recovery.beforeWrite(identity, CartridgeSaveFile.encode(identity, it)) }
         writeAtomic(path(identity), replacement)
+        if (retained != null) recovery.pruneAfterCommit(retained)
     }
 
     fun retainPrevious(identity: CartridgeSaveIdentity, payload: ByteArray) {
         recovery.retainCartridge(identity, CartridgeSaveFile.encode(identity, payload))
     }
 
-    fun replaceFromRecovery(identity: CartridgeSaveIdentity, payload: ByteArray) = synchronized(writeLock) {
+    fun replaceFromRecovery(identity: CartridgeSaveIdentity, payload: ByteArray) = withSaveLock(directory) {
         val replacement = CartridgeSaveFile.encode(identity, payload)
         val primary = path(identity)
         if (Files.exists(primary) && Files.size(primary) > CartridgeSaveFile.MAX_BYTES) {
@@ -140,10 +147,5 @@ internal class CartridgeSaveStore(filesDir: File) {
             recovery.retainCartridge(identity, current)
         }
         writeAtomic(path(identity), replacement)
-    }
-
-    private companion object {
-        // Activities and their ViewModels can coexist in the same process.
-        val writeLock = Any()
     }
 }

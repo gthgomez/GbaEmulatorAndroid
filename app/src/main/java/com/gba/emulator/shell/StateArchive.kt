@@ -8,7 +8,6 @@ import java.nio.ByteOrder
 import java.nio.file.Path
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 internal enum class StateSlot(val label: String) {
@@ -161,21 +160,6 @@ internal class SlotStore(
 
     fun read(sha: String, engine: String, slot: StateSlot) = readFile(path(sha, engine, slot))
 
-    // Even an oversized damaged file needs a stable identity. Stream it
-    // instead of allocating an array based on an untrusted length.
-    private fun fingerprint(file: Path): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        Files.newInputStream(file).use { input ->
-            val buffer = ByteArray(8192)
-            while (true) {
-                val n = input.read(buffer)
-                if (n == -1) break
-                digest.update(buffer, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     // Return null only for a missing primary. A readable, valid primary
     // cannot be replaced by this recovery path, even with a stale UI.
     private fun damagedGeneration(
@@ -186,7 +170,7 @@ internal class SlotStore(
         } catch (_: NoSuchFileException) {
             return null
         }
-        if (size > StateArchive.MAX_BYTES) return fingerprint(file)
+        if (size > StateArchive.MAX_BYTES) return saveFingerprint(file)
         val current = readFile(file) ?: return null
         try {
             StateArchive.preview(current, slot, sha, engine, null)
@@ -203,34 +187,23 @@ internal class SlotStore(
 
     fun recovery(
         sha: String, engine: String, slot: StateSlot, verifyPrimary: (ByteArray) -> Unit = {},
-    ): SlotRecovery? = synchronized(lock) {
+    ): SlotRecovery? = withSaveLock(path(sha, engine, slot).parent) {
         require(slot.manual)
         val target = path(sha, engine, slot)
-        val data = readFile(previousPath(target)) ?: return@synchronized null
+        val data = readFile(previousPath(target)) ?: return@withSaveLock null
         val preview = StateArchive.preview(data, slot, sha, engine, null)
         SlotRecovery(preview, damagedGeneration(target, sha, engine, slot, verifyPrimary))
     }
 
     private fun retainDamaged(target: Path, generation: String) {
         val retained = target.resolveSibling("${target.fileName}.damaged-$generation.copy")
-        if (Files.exists(retained) && fingerprint(retained) == generation) return
-        val temporary = Files.createTempFile(target.parent, ".damage-", ".pending")
-        try {
-            FileOutputStream(temporary.toFile()).use { out ->
-                copyDamage(target, out)
-                out.fd.sync()
-            }
-            if (fingerprint(temporary) != generation) throw IOException("Damaged snapshot backup failed verification.")
-            Files.move(temporary, retained, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temporary)
-        }
+        retainDamagedCopy(target, retained, generation, copyDamage)
     }
 
     /** Repairs the slot on disk. Loading it remains a separate decision. */
     fun recover(
         sha: String, engine: String, selection: SlotRecovery, verifyNative: (ByteArray) -> Unit,
-    ) = synchronized(lock) {
+    ) = withSaveLock(path(sha, engine, selection.preview.slot).parent) {
         val slot = selection.preview.slot
         require(slot.manual)
         val target = path(sha, engine, slot)
@@ -252,11 +225,11 @@ internal class SlotStore(
         if (damaged != null) retainDamaged(target, damaged)
         // Never rotate damaged bytes into the known-good previous generation.
         replaceRecovered(target, data)
-        if (fingerprint(target) != preview.generation) throw IOException("Snapshot repair failed verification.")
+        if (saveFingerprint(target) != preview.generation) throw IOException("Snapshot repair failed verification.")
     }
 
     fun write(sha: String, engine: String, slot: StateSlot, data: ByteArray, expected: String?) =
-        synchronized(lock) {
+        withSaveLock(path(sha, engine, slot).parent) {
             val previous = read(sha, engine, slot)
             if (previous?.let(SaveRepository::sha256Hex) != expected) {
                 throw IOException("Slot changed. Reopen snapshots to refresh.")
@@ -269,8 +242,4 @@ internal class SlotStore(
             if (previous != null) writeAtomic(previousPath(target), previous)
             writeAtomic(target, data)
         }
-
-    private companion object {
-        val lock = Any()
-    }
 }

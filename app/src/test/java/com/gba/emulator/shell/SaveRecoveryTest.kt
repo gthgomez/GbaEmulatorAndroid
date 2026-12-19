@@ -8,7 +8,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -153,5 +156,129 @@ class SaveRecoveryTest {
         writers.forEach(Thread::join)
         assertEquals(1, successes.get())
         assertEquals(1, conflicts.get())
+    }
+
+    @Test
+    fun sameSizeDamagedWriteNeverReplacesOriginal() {
+        val primary = temporary.root.toPath().resolve("primary")
+        writeAtomic(primary, original)
+        assertThrows(IOException::class.java) {
+            writeAtomic(primary, replacement) { out, bytes -> out.write(bytes.reversedArray()) }
+        }
+        assertArrayEquals(original, Files.readAllBytes(primary))
+    }
+
+    @Test
+    fun kernelStorageFailureAfterPartialWritePreservesPrimary() {
+        val full = File("/dev/full")
+        org.junit.Assume.assumeTrue("Requires the Linux ENOSPC device", full.exists() && !full.isFile)
+        val primary = temporary.root.toPath().resolve("primary")
+        writeAtomic(primary, original)
+        val failure = assertThrows(IOException::class.java) {
+            writeAtomic(primary, replacement) { out, _ ->
+                out.write(1)
+                FileOutputStream(full).use { it.write(2) }
+            }
+        }
+        assertTrue(failure.message.orEmpty().contains("No space left on device"))
+        assertArrayEquals(original, Files.readAllBytes(primary))
+        assertEquals(listOf("primary"), temporary.root.list()!!.toList())
+    }
+
+    @Test
+    fun retryAfterAlreadyPublishedCartridgeDoesNotRotateAgain() {
+        val identity = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
+        val store = CartridgeSaveStore(temporary.root)
+        val catalog = SaveRecoveryCatalog(temporary.root)
+        val initial = ByteArray(identity.sizeBytes) { 1 }
+        val confirmed = ByteArray(identity.sizeBytes) { 2 }
+        store.write(identity, initial, null)
+        store.write(identity, confirmed, initial)
+        val before = catalog.list(identity.romSha256)
+        store.write(identity, confirmed, initial)
+        assertEquals(before, catalog.list(identity.romSha256))
+        assertThrows(IOException::class.java) { store.write(identity, initial, initial) }
+        assertArrayEquals(confirmed, store.read(identity))
+    }
+
+    @Test
+    fun failedPrimaryRetriesDoNotPruneSuccessfulGenerations() {
+        val identity = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
+        val store = CartridgeSaveStore(temporary.root)
+        val catalog = SaveRecoveryCatalog(temporary.root)
+        var previous: ByteArray? = null
+        repeat(6) { i ->
+            val next = ByteArray(identity.sizeBytes) { i.toByte() }
+            store.write(identity, next, previous)
+            previous = next
+        }
+        val old = catalog.list(identity.romSha256)
+        assertEquals(5, old.size)
+        val data = CartridgeSaveFile.encode(identity, checkNotNull(previous))
+        repeat(10) {
+            // A process dies after publishing the backup, before the primary.
+            catalog.beforeWrite(identity, data)
+        }
+        assertEquals(6, catalog.list(identity.romSha256).size)
+        old.forEach { assertTrue(Files.isRegularFile(it.path)) }
+        assertArrayEquals(previous, store.read(identity))
+        store.write(identity, ByteArray(identity.sizeBytes) { 8 }, previous)
+        assertEquals(5, catalog.list(identity.romSha256).size)
+    }
+
+    @Test
+    fun killingCompetingWriterReleasesLockAndKeepsConfirmedProgress() {
+        val identity = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
+        val store = CartridgeSaveStore(temporary.root)
+        val first = ByteArray(identity.sizeBytes) { 1 }
+        val second = ByteArray(identity.sizeBytes) { 2 }
+        store.write(identity, first, null)
+        // Gradle's worker JVM uses a separate classloader. Locate just the child
+        // class, production classes, Android stubs and Kotlin runtime.
+        val classpath = listOf(InterruptedWriter::class.java, CartridgeSaveStore::class.java,
+            android.system.ErrnoException::class.java, Unit::class.java).map {
+                File(checkNotNull(it.protectionDomain).codeSource.location.toURI())
+            }.distinct().joinToString(File.pathSeparator)
+        val child = ProcessBuilder(
+            File(System.getProperty("java.home"), "bin/java").path, "-cp", classpath,
+            InterruptedWriter::class.java.name, temporary.root.absolutePath, identity.romSha256,
+        ).inheritIO().start()
+        try {
+            val marker = temporary.root.resolve("ready")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+            while (!marker.exists() && child.isAlive && System.nanoTime() < deadline) Thread.sleep(10)
+            assertTrue("Writer never reached the interrupted publication point", marker.exists())
+            val busy = assertThrows(IOException::class.java) { store.write(identity, second, first) }
+            assertTrue(busy.message.orEmpty().contains("Save already in progress"))
+            assertArrayEquals(first, store.read(identity))
+        } finally {
+            child.destroyForcibly()
+            assertTrue(child.waitFor(10, TimeUnit.SECONDS))
+        }
+        val dir = temporary.root.resolve("cartridge-saves")
+        assertEquals(1, dir.listFiles()!!.count { it.name.endsWith(".pending") })
+        val reopened = CartridgeSaveStore(temporary.root)
+        assertArrayEquals(first, reopened.read(identity))
+        reopened.write(identity, second, first)
+        assertArrayEquals(second, reopened.read(identity))
+        assertEquals(0, dir.listFiles()!!.count { it.name.endsWith(".pending") })
+        val copy = SaveRecoveryCatalog(temporary.root).list(identity.romSha256).single()
+        assertArrayEquals(first, CartridgeSaveFile.decode(identity, Files.readAllBytes(copy.path)))
+    }
+}
+
+internal object InterruptedWriter {
+    @JvmStatic fun main(args: Array<String>) {
+        val root = File(args[0])
+        val directory = root.toPath().resolve("cartridge-saves")
+        withSaveLock(directory) {
+            writeAtomic(directory.resolve("${args[1]}.gbsv"), ByteArray(256)) { out, _ ->
+                out.write(123)
+                out.fd.sync()
+                check(root.resolve("ready").createNewFile())
+                Thread.sleep(30_000)
+                error("Parent did not terminate the writer")
+            }
+        }
     }
 }
