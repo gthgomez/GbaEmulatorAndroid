@@ -137,6 +137,7 @@ class LibraryDocumentTest {
             assertTrue(runCatching { fresh.updateCover(id, moved) }.isFailure)
             assertNotNull(fresh.cover(id))
             fresh.updateCover(id, null)
+            checkLibraryTreeGrants(context, dir)
             assertNull(fresh.cover(id))
         } finally {
             downloads.forEach { resolver.delete(it, null, null) }

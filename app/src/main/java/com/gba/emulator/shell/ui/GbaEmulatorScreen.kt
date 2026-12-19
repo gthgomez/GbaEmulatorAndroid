@@ -151,17 +151,23 @@ fun GbaEmulatorScreen(
                     return@launch
                 }
                 val active = session.loadedRom?.sha256 == loaded.sha256
+                var temporary = false
                 val accepted = withContext(Dispatchers.IO) {
                     val ok = active || session.loadRom(loaded) == GbaRuntimeBridge.RuntimeStatus.Ok
                     if (ok && uri != null) {
-                        if (!android.provider.DocumentsContract.isTreeUri(uri)) library.retain(uri)
-                        library.rememberGame(loaded, uri)
+                        temporary = !library.rememberGame(loaded, uri)
                     }
                     ok
                 }
                 if (!accepted) {
                     statusText = context.getString(R.string.status_rom_rejected)
                     return@launch
+                }
+                if (temporary) {
+                    android.widget.Toast.makeText(
+                        context, "Temporary access only. You may need to select this game again after restart.",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
                 }
                 applyLoadedRom(loaded)
             } catch (error: java.io.IOException) {

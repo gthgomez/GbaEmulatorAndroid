@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -24,6 +25,33 @@ class NativeRuntimeTest {
         val persistence = PersistenceSelfTest.run()
         assertTrue(persistence.summary, persistence.passed)
         verifyRetiredKeypadCannotReleaseHeldButtons()
+        verifyFrameClock()
+    }
+
+    private fun verifyFrameClock() {
+        // The split must not charge the first three instructions twice.
+        fun replay(split: Boolean) = GbaRuntimeBridge.withHandle { handle ->
+            val bytes = SyntheticRom.build12ByteTestRom()
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.loadRom(handle, bytes))
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.seedDemoEnvironment(handle))
+            var cycles = 0L
+            if (split) {
+                val partial = GbaRuntimeBridge.stepFrame(handle, 3)
+                assertFalse(partial.frameComplete)
+                assertTrue(partial.schedulerCyclesDelta > 0)
+                cycles += partial.schedulerCyclesDelta
+            }
+            repeat(24) { i ->
+                val frame = GbaRuntimeBridge.stepFrame(handle, 2_000_000)
+                assertTrue(frame.frameComplete)
+                cycles += frame.schedulerCyclesDelta
+                // This program has no DMA. A frame can end within one
+                // instruction of its boundary, independent of previous overruns.
+                assertTrue(cycles - (i + 1) * 280896L in 0L..31L)
+            }
+            cycles to GbaRuntimeBridge.sessionStateHash(handle)
+        }
+        assertEquals(replay(false), replay(true))
     }
 
     private fun verifyRetiredKeypadCannotReleaseHeldButtons() {

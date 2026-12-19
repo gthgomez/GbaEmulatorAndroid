@@ -311,8 +311,13 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeStepFrame(JNIEnv* env, jclass
   jlong values[kFields] = {
       runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument)};
   if (handle != 0 && max_steps > 0) {
+    // The core reports distance from a nominal frame boundary. JNI callers
+    // accumulate elapsed time, so exclude cycles already reported by an
+    // earlier instruction crossing that boundary or a partial frame call.
+    auto* runtime = as_runtime(handle);
+    const auto before = runtime->session().scheduler().scheduler_cycles();
     const gba::core::AndroidRuntimeFrameResult frame =
-        as_runtime(handle)->step_frame(static_cast<std::uint32_t>(max_steps));
+        runtime->step_frame(static_cast<std::uint32_t>(max_steps));
     values[0] = runtime_status_to_java(frame.status);
     values[1] = static_cast<jlong>(frame.run.executed_steps);
     values[2] = static_cast<jlong>(frame.rendered_scanlines);
@@ -322,7 +327,7 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeStepFrame(JNIEnv* env, jclass
     values[6] = static_cast<jlong>(frame.run.stop_reason);
     values[7] = static_cast<jlong>(frame.run.unsupported_steps);
     values[8] = static_cast<jlong>(frame.run.final_pc);
-    values[9] = static_cast<jlong>(frame.scheduler_cycles_delta);
+    values[9] = static_cast<jlong>(runtime->session().scheduler().scheduler_cycles() - before);
     values[10] = frame.frame_complete ? 1 : 0;
   }
   env->SetLongArrayRegion(result, 0, kFields, values);

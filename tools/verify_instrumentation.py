@@ -73,6 +73,14 @@ def verify_product(text, replay=False):
             "expected four synthetic trials and one lifecycle record")
     require(re.fullmatch(r"32 create/load/step/destroy cycles, process native heap delta bytes=-?\d+",
                          records[-1][1].get("lifecycle", "")), "missing lifecycle heap measurement")
+    measured = records[-1][1]
+    if not replay or "canvas" in measured:
+        require(re.fullmatch(r"software4x ns plain=[1-9]\d*,[1-9]\d* lcd=[1-9]\d*,[1-9]\d* changed=153600",
+                             measured.get("canvas", "")), "invalid Canvas timing or pixel count")
+    if not replay or "blocked" in measured:
+        counts = "submitted=122 skipped=120 invalid=1 posted=1"
+        require(measured.get("blocked") == f"rebind={counts} invalidate={counts}",
+                "incomplete stalled presenter recovery")
     outputs = set()
     workloads = []
     for i, (_, fields) in enumerate(records[:4]):
