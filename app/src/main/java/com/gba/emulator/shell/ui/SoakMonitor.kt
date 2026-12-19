@@ -43,7 +43,9 @@ internal object SoakMonitor {
             progress = SoakProgress(p.getBoolean("active", false), p.getLong("time", 0),
                 p.getLong("guest", 0), p.getLong("posted", 0), p.getLong("stalls", 0),
                 p.getLong("gaps", 0), p.getLong("overflows", 0), p.getInt("segments", 0),
-                p.getLong("longest", 0), validatedTrace(p.getString("trace", "")))
+                p.getLong("longest", 0), validatedTrace(p.getString("trace", "")),
+                skips = p.getLong("skips", 0), postStalls = p.getLong("postStalls", 0),
+                noAudio = p.getLong("noAudio", 0))
             checkpoint = progress
             lastWrite = progress.elapsed
         }
@@ -68,7 +70,13 @@ internal object SoakMonitor {
     @Synchronized fun record(snapshot: GameplaySnapshot, ended: Boolean) {
         if (!progress.active) return
         progress = progress.advance(LoopSample(snapshot.sessionId, snapshot.elapsedNanos, snapshot.guestFrames,
-            snapshot.posted, snapshot.stalls, snapshot.underruns, snapshot.overflows), thermal, hz, heapMiB)
+            snapshot.posted, snapshot.stalls, snapshot.underruns, snapshot.overflows,
+            snapshot.presentation.skipped, snapshot.presentation.stalls,
+            if (snapshot.guestFrames > 0) snapshot.intervalP95Micros else -1,
+            if (snapshot.guestFrames > 0) snapshot.intervalP99Micros else -1,
+            if (snapshot.posted > 0) snapshot.presentation.gap.p95 else -1,
+            if (snapshot.posted > 0) snapshot.presentation.gap.p99 else -1,
+            snapshot.unavailableAudioFrames), thermal, hz, heapMiB)
         if (ended || !progress.active || progress.elapsed - lastWrite >= 15_000_000_000L) save()
     }
 
@@ -79,6 +87,7 @@ internal object SoakMonitor {
         prefs?.edit()?.putString("build", build)?.putBoolean("active", s.active)?.putLong("time", s.elapsed)
             ?.putLong("guest", s.guest)?.putLong("posted", s.posted)?.putLong("stalls", s.stalls)
             ?.putLong("gaps", s.gaps)?.putLong("overflows", s.overflows)?.putInt("segments", s.segments)
+            ?.putLong("skips", s.skips)?.putLong("postStalls", s.postStalls)?.putLong("noAudio", s.noAudio)
             ?.putLong("longest", s.longest)?.putString("trace", s.trace)?.apply()
     }
 }
