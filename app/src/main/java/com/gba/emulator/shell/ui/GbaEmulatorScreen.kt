@@ -112,7 +112,10 @@ fun GbaEmulatorScreen(
         stringResource(saveTypeHintLabelRes(hint))
     }
 
-    fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
+    suspend fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
+        // Recovery can make an existing checkpoint valid again. Every load
+        // must offer it before the first frame can replace that progress.
+        checkpointRom = withContext(Dispatchers.IO) { session.pendingCheckpoint() }
         romLoaded = true
         recoveryRomSha = loaded.sha256
         damagedRomSha = null
@@ -160,7 +163,6 @@ fun GbaEmulatorScreen(
                     statusText = context.getString(R.string.status_rom_rejected)
                     return@launch
                 }
-                checkpointRom = withContext(Dispatchers.IO) { session.pendingCheckpoint() }
                 applyLoadedRom(loaded)
             } catch (error: java.io.IOException) {
                 damagedRomSha = session.recoverableRomSha256
@@ -347,7 +349,7 @@ fun GbaEmulatorScreen(
                                 session.recoverCartridge(romSha, it)
                             }
                     }.fold(
-                        onSuccess = ::applyLoadedRom,
+                        onSuccess = { applyLoadedRom(it) },
                         onFailure = { error ->
                             statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
                         },
