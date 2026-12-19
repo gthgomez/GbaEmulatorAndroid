@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.gba.emulator.shell.debug" />
+    </queries>
+    <application>
+        <!-- Test APK only. The target already declares this AndroidX signature permission. -->
+        <receiver
+            android:name="com.gba.emulator.shell.ui.LibraryFixtureProvider$Grants"
+            android:exported="true"
+            android:permission="com.gba.emulator.shell.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+        <provider
+            android:name="com.gba.emulator.shell.ui.LibraryFixtureProvider"
+            android:authorities="com.gba.emulator.shell.debug.test.library"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

@@ -98,6 +98,11 @@ internal class GameLibrary(private val context: Context) {
     /** A stale grant or a duplicate is local to one document. Keep the first readable
      * location for a content identity throughout this scan. */
     internal suspend fun indexDocuments(candidates: List<Uri>, retained: Boolean): String {
+        // A provider may offer a one-session grant. Do not displace a working
+        // permanent location with a duplicate that will disappear on restart.
+        val existing = if (retained) emptyMap() else games().associateBy { it.id }
+        val grants = if (retained) emptySet() else resolver.persistedUriPermissions
+            .filter { it.isReadPermission }.mapTo(mutableSetOf()) { it.uri }
         val seen = mutableSetOf<String>()
         var skipped = 0
         for (uri in candidates) {
@@ -106,11 +111,24 @@ internal class GameLibrary(private val context: Context) {
             currentCoroutineContext().ensureActive()
             when {
                 rom == null -> skipped++
-                seen.add(rom.sha256) -> rememberGame(rom, uri)
+                seen.add(rom.sha256) -> {
+                    val previous = existing[rom.sha256]?.let { Uri.parse(it.uri) }
+                    if (previous != null && previous != uri && previous.hasGrant(grants) &&
+                        readGame(previous, rom.sha256).isSuccess
+                    ) continue
+                    currentCoroutineContext().ensureActive()
+                    rememberGame(rom, uri)
+                }
             }
         }
         return "Linked ${seen.size} games · $skipped invalid or unreadable · ${candidates.size - seen.size - skipped} duplicates" +
             if (retained) "" else ". Temporary access only. Select this folder again after restart."
+    }
+
+    private fun Uri.hasGrant(grants: Set<Uri>): Boolean {
+        if (this in grants) return true
+        if (!DocumentsContract.isTreeUri(this)) return false
+        return DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getTreeDocumentId(this)) in grants
     }
 
     private fun coverFile(id: String) = context.filesDir.toPath().resolve("covers").resolve(
@@ -154,18 +172,26 @@ internal fun TrackPlaytime(id: String?, active: Boolean) {
     val library = remember { GameLibrary(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(id, lifecycle) {
-        // Lifecycle cancellation still runs when window rendering has stopped.
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val clock = PlayInterval(SystemClock.elapsedRealtime())
-            library.played(id, 0)
-            try {
-                while (true) {
-                    delay(30_000)
-                    library.played(id, clock.elapsed(SystemClock.elapsedRealtime()))
-                }
-            } finally {
-                library.played(id, clock.elapsed(SystemClock.elapsedRealtime()))
+        library.trackPlaytime(id, lifecycle)
+    }
+}
+
+internal suspend fun GameLibrary.trackPlaytime(
+    id: String,
+    lifecycle: Lifecycle,
+    now: () -> Long = SystemClock::elapsedRealtime,
+) {
+    // Lifecycle cancellation still runs when window rendering has stopped.
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        val clock = PlayInterval(now())
+        played(id, 0)
+        try {
+            while (true) {
+                delay(30_000)
+                played(id, clock.elapsed(now()))
             }
+        } finally {
+            played(id, clock.elapsed(now()))
         }
     }
 }
