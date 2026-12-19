@@ -54,7 +54,7 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: f983b9c07e78acc72cbc7eb71d44624fbb048f12
+            engine_revision: 99fd4263a96cf8f5419a613352577f6dbd43a991
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -212,6 +212,7 @@ jobs:
           name: android-runtime-${{ matrix.qualification }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+            ${{ runner.temp }}/android-qualification/oboe-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
             ${{ runner.temp }}/android-qualification/upgrade-results.txt
           if-no-files-found: warn
@@ -336,6 +337,7 @@ jobs:
           name: replay-${{ github.run_id }}-${{ inputs.artifact_id }}
           path: |
             ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+            ${{ runner.temp }}/android-qualification/oboe-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
             ${{ runner.temp }}/android-qualification/upgrade-results.txt
           if-no-files-found: warn

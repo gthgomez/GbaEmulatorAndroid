@@ -54,7 +54,17 @@ fi
 instrumentation="$(adb shell pm list instrumentation)"
 runner='com.gba.emulator.shell.debug.test/androidx.test.runner.AndroidJUnitRunner'
 printf '%s\n' "$instrumentation" | grep -Fq "instrumentation:$runner (target=com.gba.emulator.shell.debug)"
-adb shell am instrument -w -r "$runner" 2>&1 | tee "$results"
+# Exercise actual Oboe callbacks before the gameplay test opens an audio owner.
+# Two invocations give the audio probe its own process and preserve the seven
+# original assertions, including their exact per-method success checks.
+audio_class=com.gba.emulator.shell.OboePlaybackTest
+audio_results="$qualification_dir/oboe-results.txt"
+audio_status=0
+adb shell am instrument -w -r -e class "$audio_class" "$runner" 2>&1 | tr -d '\r' | tee "$audio_results" || audio_status=$?
+grep -Fx 'OK (1 test)' "$audio_results" >/dev/null || audio_status=1
+grep -Fx 'INSTRUMENTATION_STATUS: test=oboeStartsDrainsStopsAndReopens' "$audio_results" >/dev/null || audio_status=1
+grep -F 'INSTRUMENTATION_STATUS: oboe=' "$audio_results" >/dev/null || audio_status=1
+adb shell am instrument -w -r -e notClass "$audio_class" "$runner" 2>&1 | tee "$results"
 
 python3 - "$results" <<'PY'
 import re
@@ -94,4 +104,8 @@ if passed != expected:
     raise SystemExit(f"instrumentation reported unexpected passing tests: {sorted(passed - expected)}")
 print(f"Verified {len(passed)} passing instrumentation tests: {', '.join(sorted(passed))}")
 PY
+if (( audio_status != 0 )); then
+    echo 'Oboe playback verification failed' >&2
+    exit "$audio_status"
+fi
 exit "$lifecycle_status"
