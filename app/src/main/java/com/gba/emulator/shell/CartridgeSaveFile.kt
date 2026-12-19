@@ -127,7 +127,7 @@ internal class CartridgeSaveStore(filesDir: File) {
         val replacement = CartridgeSaveFile.encode(identity, payload)
         val retained = previous?.let { recovery.beforeWrite(identity, CartridgeSaveFile.encode(identity, it)) }
         writeAtomic(path(identity), replacement)
-        if (retained != null) recovery.pruneAfterCommit(retained)
+        if (retained != null) recovery.pruneAfterCommit(retained, path(identity))
     }
 
     fun retainPrevious(identity: CartridgeSaveIdentity, payload: ByteArray) {

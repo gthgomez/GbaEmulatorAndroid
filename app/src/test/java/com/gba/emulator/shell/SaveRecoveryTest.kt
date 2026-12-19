@@ -220,6 +220,36 @@ class SaveRecoveryTest {
     }
 
     @Test
+    fun replayedProgressReturnsToFrontOfBackupRotation() {
+        val id = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
+        val store = CartridgeSaveStore(temporary.root)
+        val catalog = SaveRecoveryCatalog(temporary.root)
+        fun data(value: Int) = ByteArray(id.sizeBytes) { value.toByte() }
+        fun backups() = catalog.list(id.romSha256).associateBy {
+            CartridgeSaveFile.decode(id, Files.readAllBytes(it.path)).first().toInt()
+        }
+        store.write(id, data(0), null)
+        for (i in 1..4) store.write(id, data(i), data(i - 1))
+        // Returning to an earlier point can reproduce a payload byte for byte.
+        store.write(id, data(0), data(4))
+        backups().forEach { (value, copy) ->
+            val time = java.nio.file.attribute.FileTime.fromMillis(1000L * (value + 1))
+            Files.setLastModifiedTime(copy.path, time)
+            Files.setLastModifiedTime(copy.path.parent, time)
+        }
+        store.write(id, data(5), data(0))
+        val latest = catalog.list(id.romSha256).first()
+        assertArrayEquals(data(0), CartridgeSaveFile.decode(id, Files.readAllBytes(latest.path)))
+        store.write(id, data(6), data(5))
+        assertEquals(setOf(0, 2, 3, 4, 5), backups().keys)
+        val retained = backups().getValue(0).path
+        temporary.root.resolve("cartridge-saves/${id.romSha256}.gbsv").writeBytes(byteArrayOf(1))
+        store.replaceFromRecovery(id, CartridgeSaveFile.decode(id, Files.readAllBytes(retained)))
+        assertArrayEquals(data(0), store.read(id))
+        assertTrue(Files.isRegularFile(retained))
+    }
+
+    @Test
     fun failedPrimaryRetriesDoNotPruneSuccessfulGenerations() {
         val identity = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
         val store = CartridgeSaveStore(temporary.root)

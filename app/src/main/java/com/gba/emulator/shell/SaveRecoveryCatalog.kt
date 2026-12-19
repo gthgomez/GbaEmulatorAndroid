@@ -50,8 +50,14 @@ internal class SaveRecoveryCatalog(filesDir: File) {
 
     // Prune only after the primary rename and directory sync both succeeded.
     // A cleanup failure must not turn a successful commit into a stale retry.
-    fun pruneAfterCommit(latest: Path) {
+    fun pruneAfterCommit(latest: Path, primary: Path) {
         try {
+            // Rewind or import can reproduce an old payload. Its existing copy
+            // must count as the newest backup both in the picker and on the
+            // next rotation. Use the committed file's filesystem timestamp.
+            val committed = Files.getLastModifiedTime(primary)
+            Files.setLastModifiedTime(latest.resolve("previous"), committed)
+            Files.setLastModifiedTime(latest, committed)
             Files.list(latest.parent).use { children ->
                 children.iterator().asSequence()
                     .filter { it != latest && Files.isDirectory(it, NOFOLLOW_LINKS) }

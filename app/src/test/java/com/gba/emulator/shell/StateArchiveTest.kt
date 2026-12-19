@@ -4,6 +4,9 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -58,6 +61,40 @@ class StateArchiveTest {
 
     private fun manual(savedAt: Long, slot: StateSlot = StateSlot.One, game: String = sha, revision: String = engine) =
         StateArchive.encode(slot, game, rom, revision, raw, image = image, savedAt = savedAt)
+
+    @Test fun competingSlotWritesKeepOnlyTheWinnerAndConfirmedPreviousCopy() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            for (slot in listOf(StateSlot.One, StateSlot.Two, StateSlot.Three, StateSlot.Resume)) {
+                fun snapshot(time: Long) = if (slot.manual) manual(time, slot) else
+                    StateArchive.encode(slot, sha, rom, engine, raw, battery, image, time)
+                val first = snapshot(1)
+                val expected = SaveRepository.sha256Hex(first)
+                SlotStore(temporary.root).write(sha, engine, slot, first, null)
+                val start = CyclicBarrier(2)
+                val results = listOf(snapshot(2), snapshot(3)).map { candidate ->
+                    pool.submit<ByteArray?> {
+                        val session = SlotStore(temporary.root)
+                        start.await(10, TimeUnit.SECONDS)
+                        try {
+                            session.write(sha, engine, slot, candidate, expected)
+                            candidate
+                        } catch (error: IOException) {
+                            assertTrue(error.message.orEmpty().contains("Slot changed"))
+                            null
+                        }
+                    }
+                }
+                val winner = results.mapNotNull { it.get(15, TimeUnit.SECONDS) }.single()
+                val reopened = SlotStore(temporary.root)
+                assertArrayEquals(winner, reopened.read(sha, engine, slot))
+                val previous = temporary.root.resolve("snapshots/$sha/$engine/${slot.name}.previous")
+                assertArrayEquals(first, previous.readBytes())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 
     @Test fun manualRecoveryRequiresConfirmationAndRetainsDamagedAndPreviousFiles() {
         val store = SlotStore(temporary.root)
