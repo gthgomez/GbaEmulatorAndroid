@@ -39,12 +39,27 @@ internal fun checkViewportDrawing(): String {
         read()
         var darkened = 0
         for (i in observed.indices) {
-            if (observed[i] == original[i]) continue
-            check(original[i] != Color.BLACK)
-            check(Color.red(observed[i]) + Color.green(observed[i]) in 1..254)
+            val y = i / target.width - 13
+            val color = observed[i]
+            if (original[i] == Color.BLACK || y % 4 != 3) {
+                check(color == original[i]) { "Unexpected LCD mark at pixel $i" }
+                continue
+            }
+            // A 0x30 black overlay leaves 207/255 of the original channel.
+            // Allow one unit for rounding by the software rasterizer.
+            check(Color.alpha(color) == 255 && Color.blue(color) == 0)
+            if (original[i] == Color.RED) {
+                check(Color.red(color) in 206..208 && Color.green(color) == 0)
+            } else {
+                check(Color.green(color) in 206..208 && Color.red(color) == 0)
+            }
             darkened++
         }
         check(darkened == 960 * 160) { "Expected one LCD row per guest line, got $darkened pixels" }
+        renderer.lcdFilter = false
+        draw()
+        read()
+        check(observed.contentEquals(original)) { "LCD residue on first unfiltered frame" }
         fun measure(filter: Boolean): Long {
             renderer.lcdFilter = filter
             repeat(4) { draw() }
