@@ -50,9 +50,11 @@ internal class GameLibrary(private val context: Context) {
         prefs.edit().putBoolean("${game.id}.favorite", !game.favorite).apply()
     }
 
-    fun rememberGame(rom: RomLoader.LoadedRom, uri: Uri, relink: Boolean = false) {
+    fun rememberGame(rom: RomLoader.LoadedRom, uri: Uri): Boolean {
         val retained = !DocumentsContract.isTreeUri(uri) && retain(uri)
-        record(rom, uri, if (retained || relink) null else persistedReads())
+        val grants = if (retained) null else persistedReads()
+        record(rom, uri, grants)
+        return grants == null || uri.hasGrant(grants)
     }
 
     private fun persistedReads() = resolver.persistedUriPermissions
@@ -61,7 +63,7 @@ internal class GameLibrary(private val context: Context) {
     private fun record(rom: RomLoader.LoadedRom, uri: Uri, grants: Set<Uri>?) {
         val id = rom.sha256
         // A temporary duplicate must not evict a durable link, even if its
-        // provider is offline. An explicit, identity-checked relink may move it.
+        // provider is offline.
         if (grants != null && !uri.hasGrant(grants)) {
             val previous = prefs.getString("$id.uri", null)?.let(Uri::parse)
             if (previous != null && previous != uri && previous.hasGrant(grants)) return

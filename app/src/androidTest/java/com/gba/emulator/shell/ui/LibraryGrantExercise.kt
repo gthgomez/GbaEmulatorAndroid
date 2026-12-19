@@ -73,7 +73,7 @@ internal fun checkLibraryTreeGrants(context: Context, dir: File) {
         assertTrue(readable(newFile))
         // A transient duplicate must not replace a working, persisted folder link.
         assertFalse(library.retain(moved))
-        library.rememberGame(library.readGame(newFile, null).getOrThrow(), newFile)
+        assertFalse(library.rememberGame(library.readGame(newFile, game.id).getOrThrow(), newFile))
         assertEquals(firstFile.toString(), library.games().single { it.id == game.id }.uri)
         val temporary = runBlocking { library.scan(moved) }
         assertFalse(persisted(moved))
