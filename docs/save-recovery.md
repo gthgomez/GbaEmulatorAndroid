@@ -19,6 +19,14 @@ With a healthy cartridge, select the cartridge import action and choose a matchi
 
 **Snapshots & rewind** shows three manual slots and one automatic pause checkpoint. Confirm replacement after checking the slot, time and picture. The automatic checkpoint is only offered when cartridge progress still matches. The game may have a newer in-game save than an earlier snapshot. Loading that snapshot and continuing can roll back progress.
 
+### Recover a damaged manual slot
+
+After replacing a manual snapshot, the app keeps the previous generation. If the newer file is missing or fails its integrity check, open **Snapshots & rewind** with the same game and engine. Check the picture and time under **Previous copy**, choose **Recover previous copy**, then confirm. Cancel leaves both files untouched.
+
+Recovery checks the game, engine, slot and both file versions again. It tests the snapshot in a separate emulator instance, keeps the damaged file and repairs only the selected slot. Your current session and cartridge progress stay unchanged. Choose **Load** separately to return to the recovered position. If the copy is also damaged or incompatible, keep the app installed and use another slot or your in-game save.
+
+### Compatibility and limits
+
 Snapshots are specific to the engine revision. After an engine update, continue from your cartridge save. Automatic checkpoints and slots from another engine are kept separate. The original locked engine cannot restore 128 KiB Flash snapshots, so use cartridge saves for these games. Rewind is opt-in per session for games up to 2 MiB. It captures every 120 completed frames with an 8 MiB limit and at most 12 points. Slow capture disables rewind. Going back discards subsequent points.
 
 Keep all exports private. New app snapshot documents omit the embedded game file, but game memory and private progress remain. Older native state documents can contain the entire game. Import those only from your own trusted storage. Never attach game files, backups or snapshots to public issues.

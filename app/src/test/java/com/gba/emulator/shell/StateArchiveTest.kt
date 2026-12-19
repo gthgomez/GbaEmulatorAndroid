@@ -56,6 +56,89 @@ class StateArchiveTest {
         assertArrayEquals(archive, directory.resolve("Resume.previous").readBytes())
     }
 
+    private fun manual(savedAt: Long, slot: StateSlot = StateSlot.One, game: String = sha, revision: String = engine) =
+        StateArchive.encode(slot, game, rom, revision, raw, image = image, savedAt = savedAt)
+
+    @Test fun manualRecoveryRequiresConfirmationAndRetainsDamagedAndPreviousFiles() {
+        val store = SlotStore(temporary.root)
+        val target = temporary.root.resolve("snapshots/$sha/$engine/One")
+        val previous = target.resolveSibling("One.previous")
+        val initial = manual(123)
+        val later = manual(456)
+        store.write(sha, engine, StateSlot.One, initial, null)
+        store.write(sha, engine, StateSlot.One, later, SaveRepository.sha256Hex(initial))
+        assertThrows(IOException::class.java) { store.recovery(sha, engine, StateSlot.One) }
+        val corrupt = later.clone().apply { this[lastIndex]++ }
+        target.writeBytes(corrupt)
+        val selection = store.recovery(sha, engine, StateSlot.One)!!
+        assertEquals(123L, selection.preview.savedAt)
+        assertArrayEquals(image, selection.preview.image)
+        // Preview and cancellation have no side effects. A normal save cannot
+        // rotate a damaged primary over the good backup, even with its digest.
+        assertThrows(IOException::class.java) {
+            store.write(sha, engine, StateSlot.One, later, selection.damagedGeneration)
+        }
+        assertArrayEquals(corrupt, target.readBytes())
+        assertArrayEquals(initial, previous.readBytes())
+        assertThrows(IOException::class.java) {
+            store.recover(sha, engine, selection) { throw IOException("Native rejection") }
+        }
+        assertArrayEquals(corrupt, target.readBytes())
+        store.recover(sha, engine, selection) { assertArrayEquals(initial, it) }
+        assertArrayEquals(initial, target.readBytes())
+        assertArrayEquals(initial, previous.readBytes())
+        val retained = checkNotNull(target.parentFile).listFiles()!!.single { it.name.startsWith("One.damaged-") }
+        assertArrayEquals(corrupt, retained.readBytes())
+        assertThrows(IOException::class.java) { store.recover(sha, engine, selection) { fail() } }
+    }
+
+    @Test fun staleOrForeignManualRecoveryNeverTouchesThePrimary() {
+        val store = SlotStore(temporary.root)
+        val target = temporary.root.resolve("snapshots/$sha/$engine/One")
+        val previous = target.resolveSibling("One.previous")
+        val initial = manual(123)
+        store.write(sha, engine, StateSlot.One, initial, null)
+        previous.writeBytes(initial)
+        target.writeBytes(byteArrayOf(1))
+        val selection = store.recovery(sha, engine, StateSlot.One)!!
+        for (foreign in listOf(
+            manual(123, StateSlot.Two), manual(123, game = "0".repeat(64)),
+            manual(123, revision = "b".repeat(40)), manual(789), byteArrayOf(2),
+        )) {
+            previous.writeBytes(foreign)
+            assertThrows(IOException::class.java) { store.recover(sha, engine, selection) { fail() } }
+            assertArrayEquals(byteArrayOf(1), target.readBytes())
+            assertArrayEquals(foreign, previous.readBytes())
+        }
+        previous.writeBytes(initial)
+        for (changed in listOf(byteArrayOf(3), manual(789))) {
+            target.writeBytes(changed)
+            assertThrows(IOException::class.java) { store.recover(sha, engine, selection) { fail() } }
+            assertArrayEquals(changed, target.readBytes())
+        }
+        assertThrows(IllegalArgumentException::class.java) { store.recovery(sha, engine, StateSlot.Resume) }
+        assertThrows(IllegalArgumentException::class.java) { store.recovery(sha, engine, StateSlot.Transfer) }
+    }
+
+    @Test fun missingAndOversizedManualPrimariesAreRecoverable() {
+        val store = SlotStore(temporary.root)
+        val target = temporary.root.resolve("snapshots/$sha/$engine/One")
+        val first = manual(1)
+        store.write(sha, engine, StateSlot.One, first, null)
+        store.write(sha, engine, StateSlot.One, manual(2), SaveRepository.sha256Hex(first))
+        assertTrue(target.delete())
+        val missing = store.recovery(sha, engine, StateSlot.One)!!
+        assertNull(missing.damagedGeneration)
+        store.recover(sha, engine, missing) { assertArrayEquals(first, it) }
+        assertArrayEquals(first, target.readBytes())
+        val oversized = ByteArray(StateArchive.MAX_BYTES + 1) { 12 }
+        target.writeBytes(oversized)
+        val damaged = store.recovery(sha, engine, StateSlot.One)!!
+        store.recover(sha, engine, damaged) { assertArrayEquals(first, it) }
+        assertArrayEquals(first, target.readBytes())
+        assertArrayEquals(oversized, checkNotNull(target.parentFile).listFiles()!!.single { it.name.contains(".damaged-") }.readBytes())
+    }
+
     @Test fun rewindBranchKeepsOlderPointsAndRejectsSlowCapture() {
         val history = RewindHistory()
         history.configure(true)

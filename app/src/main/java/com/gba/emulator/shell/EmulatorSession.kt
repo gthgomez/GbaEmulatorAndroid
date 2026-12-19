@@ -78,6 +78,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     internal data class Timeline(
         val previews: Map<StateSlot, Result<StatePreview?>>,
+        val recovery: Map<StateSlot, Result<SlotRecovery?>>,
         val canRewind: Boolean, val enabled: Boolean, val count: Int, val warning: String?,
     )
 
@@ -91,7 +92,9 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
                 }
             }
         }
-        Timeline(previews, rom.sizeBytes <= MAX_REWIND_ROM, rewind.enabled, rewind.count, rewind.warning)
+        val recovery = previews.filter { (slot, primary) -> slot.manual && primary.getOrNull() == null }
+            .keys.associateWith { slot -> runCatching { slots.recovery(sha, engine, slot) } }
+        Timeline(previews, recovery, rom.sizeBytes <= MAX_REWIND_ROM, rewind.enabled, rewind.count, rewind.warning)
     }
 
     internal fun configureRewind(sha: String, active: Boolean) = synchronized(lock) {
@@ -108,10 +111,32 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         }
     }
 
+    private fun verifyManualSnapshot(rom: RomLoader.LoadedRom, slot: StateSlot, data: ByteArray) {
+        val state = StateArchive.decode(data, slot, rom.sha256, engine, rom.bytes, null)
+        GbaRuntimeBridge.withHandle { scratch ->
+            check(GbaRuntimeBridge.loadRom(scratch, rom.bytes) == GbaRuntimeBridge.RuntimeStatus.Ok)
+            val status = GbaRuntimeBridge.loadSaveState(scratch, state)
+            if (status != GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
+                throw IOException("Snapshot rejected: $status. No changes made.")
+            }
+        }
+    }
+
+    internal fun recoverSlot(sha: String, selection: SlotRecovery) = synchronized(lock) {
+        val rom = current(sha)
+        check(supportsStates())
+        slots.recover(sha, engine, selection) { verifyManualSnapshot(rom, selection.preview.slot, it) }
+    }
+
     internal fun saveSlot(sha: String, slot: StateSlot, expected: String?) = synchronized(lock) {
         require(slot != StateSlot.Resume && slot != StateSlot.Transfer)
         check(failedFrame == null) { "Restart or load a good snapshot before saving." }
         val rom = current(sha)
+        if (expected != null) {
+            val existing = slots.read(sha, engine, slot) ?: throw IOException("The snapshot is missing.")
+            if (SaveRepository.sha256Hex(existing) != expected) throw IOException("Slot changed. Reopen snapshots.")
+            verifyManualSnapshot(rom, slot, existing)
+        }
         flushCartridgeSaveLocked()
         slots.write(sha, engine, slot, archive(rom, slot), expected)
     }

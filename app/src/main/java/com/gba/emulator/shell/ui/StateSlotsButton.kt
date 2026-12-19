@@ -23,12 +23,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.gba.emulator.shell.EmulatorSession
+import com.gba.emulator.shell.StatePreview
 import com.gba.emulator.shell.StateSlot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
+
+private data class SnapshotPrompt(val title: String, val details: String, val action: () -> Unit)
+
+@Composable
+private fun SnapshotPreview(preview: StatePreview) {
+    preview.image?.let { pixels ->
+        Image(remember(pixels) { Rgb565Framebuffer.toImageBitmap(pixels) },
+            contentDescription = "${preview.slot.label} preview", modifier = Modifier.width(120.dp))
+    }
+    Text("${DateFormat.getDateTimeInstance().format(Date(preview.savedAt))} · v${preview.schema}")
+}
 
 @Composable
 internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoaded: () -> Unit) {
@@ -40,13 +52,17 @@ internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoad
     val scope = rememberCoroutineScope()
     var timeline by remember(sha) { mutableStateOf<EmulatorSession.Timeline?>(null) }
     var busy by remember(sha) { mutableStateOf(false) }
+    var error by remember(sha) { mutableStateOf(false) }
     var message by remember(sha) { mutableStateOf<String?>(null) }
-    var confirm by remember(sha) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var confirm by remember(sha) { mutableStateOf<SnapshotPrompt?>(null) }
 
-    fun perform(play: Boolean = false, task: () -> Unit) {
+    val loadWarning = "Loading an earlier point can roll back in-game progress. Your current cartridge data is backed up before loading."
+
+    fun perform(play: Boolean = false, success: String? = null, task: () -> Unit) {
         if (busy) return
         busy = true
         message = null
+        error = false
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -55,13 +71,18 @@ internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoad
                 }
             }
             busy = false
-            result.onFailure { message = it.message ?: "Snapshot operation failed" }
-                .onSuccess {
-                    if (play) {
-                        selected = null
-                        onLoaded()
-                    } else timeline = it
+            result.onFailure {
+                error = true
+                message = it.message ?: "Snapshot operation failed"
+            }.onSuccess {
+                if (play) {
+                    selected = null
+                    onLoaded()
+                } else {
+                    timeline = it
+                    message = success
                 }
+            }
         }
     }
 
@@ -70,16 +91,12 @@ internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoad
     if (prompt != null) {
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(prompt.first) },
+            title = { Text(prompt.title) },
             text = {
-                Text(if (prompt.first.startsWith("Replace")) {
-                    "Save your current position in this slot? The existing snapshot will be replaced."
-                } else {
-                    "Loading an earlier point can roll back in-game progress. Your current cartridge data is backed up before loading."
-                })
+                Text(prompt.details, modifier = Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = {
-                TextButton(onClick = { confirm = null; prompt.second() }) { Text("Confirm") }
+                TextButton(onClick = { confirm = null; prompt.action() }) { Text("Confirm") }
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
@@ -92,7 +109,9 @@ internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoad
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 if (busy) Text("Working…")
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                message?.let {
+                    Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                }
                 timeline?.let { current ->
                     Text("Snapshots require this engine version. Save in-game before updating.")
                     current.previews.forEach { (slot, result) ->
@@ -102,22 +121,40 @@ internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoad
                         if (preview == null) {
                             Text(result.exceptionOrNull()?.message ?: "Empty")
                         } else {
-                            preview.image?.let { pixels ->
-                                Image(remember(pixels) { Rgb565Framebuffer.toImageBitmap(pixels) },
-                                    contentDescription = "${slot.label} preview", modifier = Modifier.width(120.dp))
-                            }
-                            Text("${DateFormat.getDateTimeInstance().format(Date(preview.savedAt))} · v${preview.schema}")
+                            SnapshotPreview(preview)
+                        }
+                        val recovery = current.recovery[slot]
+                        recovery?.exceptionOrNull()?.let {
+                            Text("Previous copy unavailable. ${it.message.orEmpty()}")
+                        }
+                        recovery?.getOrNull()?.let { selection ->
+                            Text("Previous copy", style = MaterialTheme.typography.labelLarge)
+                            SnapshotPreview(selection.preview)
+                            TextButton(enabled = !busy, onClick = {
+                                confirm = SnapshotPrompt(
+                                    "Recover ${slot.label}?",
+                                    "Restore the previous copy to this slot and keep any damaged file. Your current game and cartridge save will stay unchanged.",
+                                ) {
+                                    perform(success = "${slot.label} recovered. Choose Load to play from it.") {
+                                        session.recoverSlot(sha, selection)
+                                    }
+                                }
+                            }) { Text("Recover previous copy") }
                         }
                         Row(Modifier.fillMaxWidth()) {
                             if (slot != StateSlot.Resume && result.isSuccess) {
                                 TextButton(enabled = !busy, onClick = {
                                     val save = { perform { session.saveSlot(sha, slot, preview?.generation) } }
-                                    if (preview == null) save() else confirm = "Replace ${slot.label}?" to save
+                                    if (preview == null) save() else confirm = SnapshotPrompt(
+                                        "Replace ${slot.label}?",
+                                        "Save your current position in this slot? The existing snapshot will be replaced.",
+                                        save,
+                                    )
                                 }) { Text("Save") }
                             }
                             if (preview != null) {
                                 TextButton(enabled = !busy, onClick = {
-                                    confirm = "Load ${slot.label}?" to {
+                                    confirm = SnapshotPrompt("Load ${slot.label}?", loadWarning) {
                                         perform(play = true) { session.loadSlot(sha, slot, preview.generation) }
                                     }
                                 }) { Text("Load") }
@@ -134,7 +171,7 @@ internal fun StateSlotsButton(session: EmulatorSession, enabled: Boolean, onLoad
                         }) { Text(if (current.enabled) "Turn off & clear" else "Enable rewind") }
                         listOf(1, 3, 6, 12).filter { it <= current.count }.forEach { steps ->
                             TextButton(enabled = !busy, onClick = {
-                                confirm = "Go back $steps point(s)?" to {
+                                confirm = SnapshotPrompt("Go back $steps point(s)?", loadWarning) {
                                     perform(play = true) { session.rewindFrames(sha, steps) }
                                 }
                             }) { Text("Back $steps point(s)") }

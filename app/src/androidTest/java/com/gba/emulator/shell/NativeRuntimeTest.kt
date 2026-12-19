@@ -107,6 +107,29 @@ class NativeRuntimeTest {
                 ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)))
             val advanced = reopened.encodeSaveState()!!.bytes
             assertTrue(!earlier.contentEquals(advanced))
+            // Lose the latest manual slot, then opt in to the backup.
+            // The scratch native verifier must never alter the live game.
+            reopened.saveSlot(first.sha256, StateSlot.One, preview.generation)
+            val engine = GbaRuntimeBridge.nativeEngineIdentity().substringBefore(' ')
+            val slot = fixtureDir.resolve("snapshots/${first.sha256}/$engine/One")
+            val previous = slot.resolveSibling("One.previous")
+            val valid = previous.readBytes()
+            slot.writeBytes(byteArrayOf(1, 2, 3))
+            val selected = reopened.timeline(first.sha256).recovery.getValue(StateSlot.One).getOrThrow()!!
+            val badHash = StateArchive.decode(valid, StateSlot.One, first.sha256, engine, first.bytes, null)
+            badHash[8]++
+            previous.writeBytes(StateArchive.encode(StateSlot.One, first.sha256, first.bytes, engine, badHash))
+            val rejected = reopened.timeline(first.sha256).recovery.getValue(StateSlot.One).getOrThrow()!!
+            assertThrows(IOException::class.java) { reopened.recoverSlot(first.sha256, rejected) }
+            assertArrayEquals(advanced, reopened.encodeSaveState()!!.bytes)
+            assertArrayEquals(byteArrayOf(1, 2, 3), slot.readBytes())
+            previous.writeBytes(valid)
+            assertThrows(IOException::class.java) { reopened.recoverSlot(other.sha256, selected) }
+            reopened.recoverSlot(first.sha256, selected)
+            assertArrayEquals(valid, slot.readBytes())
+            assertArrayEquals(valid, previous.readBytes())
+            assertArrayEquals(advanced, reopened.encodeSaveState()!!.bytes)
+            assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
             reopened.notifyEmulationPaused().getOrThrow()
             val cold = EmulatorSession(store)
             try {
