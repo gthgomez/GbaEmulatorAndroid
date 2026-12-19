@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -330,10 +332,24 @@ internal fun GameScreen(
                         }
                         .pointerInput(acceptingInput) {
                             if (!acceptingInput) return@pointerInput
-                            detectTapGestures(onPress = {
+                            // Keep cleanup in the pointer handler itself. An Android
+                            // CANCEL can interrupt the gesture before a tap releases.
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                down.consume()
                                 boosting = true
-                                try { tryAwaitRelease() } finally { boosting = false }
-                            })
+                                try {
+                                    while (true) {
+                                        val pointer = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                            ?: break
+                                        if (!pointer.pressed || pointer.isConsumed ||
+                                            pointer.isOutOfBounds(size, extendedTouchPadding)) break
+                                        pointer.consume()
+                                    }
+                                } finally {
+                                    boosting = false
+                                }
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
