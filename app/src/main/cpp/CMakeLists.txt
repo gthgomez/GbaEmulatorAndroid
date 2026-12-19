@@ -124,3 +124,11 @@ target_link_options(gbaemulator PRIVATE
     "-Wl,-z,max-page-size=16384"
     "-Wl,-z,common-page-size=16384"
 )
+
+# Let Clang inline hot bus/CPU calls across translation units. JNIEXPORT keeps
+# the entry points visible. The APK verifier checks both ABIs after stripping.
+if(ANDROID AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(gbaemulator PRIVATE
+        -flto=thin -fvisibility=hidden -fvisibility-inlines-hidden)
+    target_link_options(gbaemulator PRIVATE -flto=thin "-Wl,--thinlto-jobs=2")
+endif()
