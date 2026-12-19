@@ -77,9 +77,9 @@ class GameplayDocumentTest {
             click("Resume gameplay") { it.isEnabled && it.text?.toString() == "Resume" }
             requireNode("dismissed pause menu") { it.contentDescription?.toString() == "Pause game" }
             requireNode("fast-forward indicator") { it.text?.toString() in listOf("2×", "2x") }
-            tap("A Button", holdMillis = 200) { it.contentDescription?.toString() == "A Button" }
+            tap("A Button", holdMillis = 200) { it.isEnabled && it.contentDescription?.toString() == "A Button" }
             requirePresentedBars(first = Color.GREEN)
-            tap("D-pad Up", holdMillis = 200) { it.contentDescription?.toString() == "D-pad Up" }
+            tap("D-pad Up", holdMillis = 200) { it.isEnabled && it.contentDescription?.toString() == "D-pad Up" }
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
             restart("Restart")
             requirePresentedBars()
@@ -99,6 +99,7 @@ class GameplayDocumentTest {
             appTask.moveToFront()
             awaitActivityStage(Stage.RESUMED)
             requireNode("game after app resume") { it.text?.toString() == "PERSISTTEST" }
+            requireNode("input attached after resume") { it.isEnabled && it.contentDescription?.toString() == "A Button" }
             requirePresentedBars(first = Color.GREEN)
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
@@ -108,9 +109,9 @@ class GameplayDocumentTest {
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
             restart("Restart in landscape")
             requirePresentedBars(landscape = true)
-            tap("landscape A", 200) { it.contentDescription?.toString() == "A Button" }
+            tap("landscape A", 200) { it.isEnabled && it.contentDescription?.toString() == "A Button" }
             requirePresentedBars(landscape = true, first = Color.GREEN)
-            tap("landscape Up", 200) { it.contentDescription?.toString() == "D-pad Up" }
+            tap("landscape Up", 200) { it.isEnabled && it.contentDescription?.toString() == "D-pad Up" }
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
 
             gamepadKey(KeyEvent.KEYCODE_BUTTON_START) {
@@ -141,10 +142,16 @@ class GameplayDocumentTest {
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             click("Pause stopped guest") { it.contentDescription?.toString() == "Pause game" }
             click("Library after stop") { it.text?.toString() == "Return to library" }
+            // Wait for the outgoing play screen to leave before checking the new instance.
+            requireNode("stop retained by the library") { it.text?.toString()?.startsWith("Review stop ·") == true }
+            automation.waitForIdle(400, 5_000)
             click("Inspect stopped game") { it.text?.toString()?.startsWith("Review stop ·") == true }
             requireNode("Trap retained through library round trip") {
                 it.text?.toString()?.contains("Stopped (UnsupportedInstruction) at PC 0x8000078") == true
             }
+            // Exercise stale input directly before restart as well as before leaving gameplay.
+            tap("A after reviewing stop", 200) { !it.isEnabled && it.contentDescription?.toString() == "A Button" }
+            gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             restart("Restart stopped guest")
             requirePresentedBars(landscape = true)
             // A fresh input and its release distinguish the running guest from a retained surface.
