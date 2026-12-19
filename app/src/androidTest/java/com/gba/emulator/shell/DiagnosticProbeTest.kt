@@ -63,5 +63,6 @@ class DiagnosticProbeTest {
         assertEquals(a.workload, b.workload)
         assertEquals(a.output, b.output)
         assertEquals(a.machine, b.machine)
+        if (android.os.Build.VERSION.SDK_INT >= 29) verifyProviderTransfers(app)
     }
 }
