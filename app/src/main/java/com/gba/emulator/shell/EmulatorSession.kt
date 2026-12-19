@@ -7,7 +7,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Long-lived native [AndroidRuntime] handle for gameplay (not one-shot self-tests).
  * All native entry points are serialized to avoid JNI races with the frame loop.
  */
-class EmulatorSession internal constructor(private val cartridgeSaves: CartridgeSaveStore?) {
+class EmulatorSession internal constructor(
+    private val cartridgeSaves: CartridgeSaveStore?,
+    rewindClockNs: () -> Long = System::nanoTime,
+) {
     constructor() : this(null)
 
     private var handle: Long = 0L
@@ -53,7 +56,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
     }
 
     private val engine by lazy { GbaRuntimeBridge.nativeEngineIdentity().substringBefore(' ') }
-    private val rewind = RewindHistory()
+    private val rewind = RewindHistory(rewindClockNs)
     // Keep the launch decision in the session. Dismissing a dialog or recreating
     // the activity cannot choose the cartridge on the player's behalf.
     private var atCartridgeStart = false
