@@ -11,6 +11,11 @@ on:
         type: choice
         options: [build, replay, delivery]
         default: build
+      display_profile:
+        description: Disposable emulator display for replay or delivery
+        type: choice
+        options: [standard, tall, tablet]
+        default: standard
       tag:
         description: Development prerelease tag (delivery only)
         required: false
@@ -34,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.operation || github.event_name }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.operation || github.event_name }}-${{ inputs.display_profile || 'standard' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -251,7 +256,9 @@ jobs:
 
   replay-packages:
     if: github.event_name == 'workflow_dispatch' && inputs.operation != 'build'
-    name: Replay a previously packaged APK pair
+    name: Replay a previously packaged APK pair (${{ inputs.display_profile }})
+    env:
+      GBA_AVD_PROFILE: ${{ inputs.display_profile }}
     permissions:
       contents: read
       actions: read

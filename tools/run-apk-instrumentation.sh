@@ -1,6 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Only manual GitHub-hosted replay jobs set this. Never change a personal display.
+if [[ -n "${GBA_AVD_PROFILE:-}" && "$GBA_AVD_PROFILE" != standard ]]; then
+    [[ "${GITHUB_ACTIONS:-}" == true && "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+    case "$GBA_AVD_PROFILE" in
+        tall)
+            adb shell wm size 1080x2340
+            adb shell wm density 420
+            adb shell settings put system font_scale 1.3
+            adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+            adb shell cmd overlay enable-exclusive --category com.android.internal.display.cutout.emulation.hole
+            adb shell cmd overlay list | grep -F '[x] com.android.internal.systemui.navbar.gestural'
+            adb shell cmd overlay list | grep -F '[x] com.android.internal.display.cutout.emulation.hole'
+            ;;
+        tablet)
+            adb shell wm size 1200x1920
+            adb shell wm density 240
+            adb shell settings put system font_scale 1.5
+            ;;
+        *) exit 2 ;;
+    esac
+    adb shell wm size
+    adb shell wm density
+    adb shell settings get system font_scale
+fi
+
 qualification_dir="${RUNNER_TEMP:?RUNNER_TEMP is required}/android-qualification"
 app_apk="$qualification_dir/app-debug.apk"
 test_apk="$qualification_dir/app-debug-androidTest.apk"
