@@ -1,0 +1,67 @@
+package com.gba.emulator.shell
+
+/** A session-local timeline. Captures never touch persistent storage. */
+internal class RewindHistory {
+    private val entries = ArrayDeque<ByteArray>()
+    private var bytes = 0
+    private var frames = 0
+    var enabled = false
+        private set
+    var warning: String? = null
+        private set
+    val count: Int get() = entries.size
+
+    fun configure(active: Boolean) {
+        enabled = active
+        warning = null
+        clear()
+    }
+
+    fun clear() {
+        frames = 0
+        bytes = 0
+        entries.clear()
+    }
+
+    inline fun step(capture: () -> ByteArray) {
+        if (!enabled || !due()) return
+        val start = System.nanoTime()
+        try {
+            record(capture(), System.nanoTime() - start)
+        } catch (_: Exception) {
+            disable("Could not capture a rewind point.")
+        }
+    }
+
+    fun due(): Boolean {
+        if (++frames < 120) return false
+        frames = 0
+        return true
+    }
+
+    fun disable(message: String) {
+        configure(false)
+        warning = message
+    }
+
+    fun record(point: ByteArray, elapsedNs: Long) {
+        if (elapsedNs > 20_000_000L || point.size > LIMIT) {
+            disable("Capture too costly on this device. Rewind turned off.")
+            return
+        }
+        while (bytes + point.size > LIMIT || entries.size >= 12) bytes -= entries.removeFirst().size
+        entries.addLast(point)
+        bytes += point.size
+    }
+
+    fun restore(steps: Int, load: (ByteArray) -> Unit) {
+        require(steps in 1..count)
+        load(entries[count - steps])
+        repeat(steps) { bytes -= entries.removeLast().size }
+        frames = 0
+    }
+
+    private companion object {
+        const val LIMIT = 8 * 1024 * 1024
+    }
+}

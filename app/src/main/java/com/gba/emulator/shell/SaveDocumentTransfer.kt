@@ -21,14 +21,18 @@ internal fun InputStream.readSaveBytes(limit: Int): ByteArray {
 }
 
 // Used only for app-owned files. A provider URI has no equivalent atomic-rename guarantee.
-internal fun writeAtomic(target: Path, data: ByteArray) {
+internal fun writeAtomic(
+    target: Path, data: ByteArray,
+    write: (FileOutputStream, ByteArray) -> Unit = { output, bytes -> output.write(bytes) },
+) {
     Files.createDirectories(target.parent)
     val temporary = Files.createTempFile(target.parent, ".save-", ".pending")
     try {
         FileOutputStream(temporary.toFile()).use { output ->
-            output.write(data)
+            write(output, data)
             output.fd.sync()
         }
+        if (Files.size(temporary) != data.size.toLong()) throw IOException("Incomplete private save")
         Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     } finally {
         Files.deleteIfExists(temporary)

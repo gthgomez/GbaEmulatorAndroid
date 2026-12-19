@@ -72,6 +72,32 @@ internal object CartridgeSaveFile {
 internal class CartridgeSaveStore(filesDir: File) {
     private val directory = filesDir.toPath().resolve("cartridge-saves")
     private val recovery = SaveRecoveryCatalog(filesDir)
+    val slots = SlotStore(filesDir)
+
+    // First load after an engine change. Never migrate the primary in place.
+    // A failed or interrupted copy leaves the original untouched for retry.
+    fun readForEngine(identity: CartridgeSaveIdentity, engine: String): ByteArray? = synchronized(writeLock) {
+        require(engine.matches(Regex("[0-9a-f]{40}")))
+        val original = readFile(identity) ?: return@synchronized null
+        val payload = CartridgeSaveFile.decode(identity, original)
+        val copy = recovery.directory(identity.romSha256, "Cartridge", "upgrade")
+            .resolve(engine).resolve("previous")
+        if (Files.exists(copy)) {
+            try {
+                CartridgeSaveFile.decode(identity, Files.newInputStream(copy).use {
+                    it.readSaveBytes(CartridgeSaveFile.MAX_BYTES)
+                })
+                return@synchronized payload
+            } catch (_: IOException) {
+                recovery.quarantine(identity, copy)
+            }
+        }
+        writeAtomic(copy, original)
+        val backup = Files.newInputStream(copy).use { it.readSaveBytes(CartridgeSaveFile.MAX_BYTES) }
+        if (!backup.contentEquals(original)) throw IOException("Upgrade backup verification failed")
+        CartridgeSaveFile.decode(identity, backup)
+        payload
+    }
 
     private fun path(identity: CartridgeSaveIdentity) = directory.resolve("${identity.romSha256}.gbsv")
 
@@ -89,7 +115,9 @@ internal class CartridgeSaveStore(filesDir: File) {
         if (previous != null && expectedPrevious?.contentEquals(previous) != true) {
             throw IOException("Cartridge save on disk changed after the game loaded")
         }
-        writeAtomic(path(identity), CartridgeSaveFile.encode(identity, payload))
+        val replacement = CartridgeSaveFile.encode(identity, payload)
+        if (previous != null) recovery.rotate(identity, CartridgeSaveFile.encode(identity, previous))
+        writeAtomic(path(identity), replacement)
     }
 
     fun retainPrevious(identity: CartridgeSaveIdentity, payload: ByteArray) {
@@ -98,7 +126,10 @@ internal class CartridgeSaveStore(filesDir: File) {
 
     fun replaceFromRecovery(identity: CartridgeSaveIdentity, payload: ByteArray) = synchronized(writeLock) {
         val replacement = CartridgeSaveFile.encode(identity, payload)
-        readFile(identity)?.let { current ->
+        val primary = path(identity)
+        if (Files.exists(primary) && Files.size(primary) > CartridgeSaveFile.MAX_BYTES) {
+            recovery.quarantine(identity, primary)
+        } else readFile(identity)?.let { current ->
             val stillDamaged = try {
                 CartridgeSaveFile.decode(identity, current)
                 false

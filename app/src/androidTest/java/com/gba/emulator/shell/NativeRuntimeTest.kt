@@ -95,6 +95,30 @@ class NativeRuntimeTest {
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
             val earlier = checkNotNull(reopened.encodeSaveState()).bytes
+            reopened.saveSlot(first.sha256, StateSlot.One, null)
+            val preview = reopened.timeline(first.sha256).previews.getValue(StateSlot.One).getOrThrow()!!
+            assertEquals(GbaRuntimeBridge.FRAMEBUFFER_PIXELS, preview.image!!.size)
+            assertThrows(IOException::class.java) { reopened.saveSlot(first.sha256, StateSlot.One, null) }
+            assertThrows(IOException::class.java) { reopened.loadSlot(other.sha256, StateSlot.One, preview.generation) }
+            val corrupted = earlier.clone().apply { this[lastIndex]++ }
+            assertThrows(IOException::class.java) { reopened.loadSaveState(corrupted) }
+            assertArrayEquals(earlier, reopened.encodeSaveState()!!.bytes)
+            checkNotNull(reopened.stepGameplayFrame(ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS),
+                ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)))
+            val advanced = reopened.encodeSaveState()!!.bytes
+            assertTrue(!earlier.contentEquals(advanced))
+            reopened.notifyEmulationPaused().getOrThrow()
+            val cold = EmulatorSession(store)
+            try {
+                assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, cold.loadRom(first))
+                assertTrue(cold.hasCheckpoint())
+                cold.resumeCheckpoint(first.sha256)
+                assertArrayEquals(advanced, cold.encodeSaveState()!!.bytes)
+            } finally {
+                cold.destroy().getOrThrow()
+            }
+            reopened.loadSlot(first.sha256, StateSlot.One, preview.generation)
+            assertArrayEquals(earlier, reopened.encodeSaveState()!!.bytes)
             val newer = ByteArray(save.size) { 0x72.toByte() }
             assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok,
                 reopened.importCartridgeSaveFile(newer, legacyRaw = true))
