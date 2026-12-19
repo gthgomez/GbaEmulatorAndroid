@@ -40,6 +40,9 @@ public final class LibraryFixtureProvider extends ContentProvider {
             if ("grant".equals(intent.getAction())) {
                 context.grantUriPermission(TARGET, root, Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            } else if (MOVED.equals(tree) && "temporary".equals(intent.getAction())) {
+                context.grantUriPermission(TARGET, root, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
             } else if ("revoke".equals(intent.getAction())) {
                 context.revokeUriPermission(TARGET, root, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } else return;

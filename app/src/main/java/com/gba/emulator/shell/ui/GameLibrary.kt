@@ -50,8 +50,22 @@ internal class GameLibrary(private val context: Context) {
         prefs.edit().putBoolean("${game.id}.favorite", !game.favorite).apply()
     }
 
-    fun rememberGame(rom: RomLoader.LoadedRom, uri: Uri) {
+    fun rememberGame(rom: RomLoader.LoadedRom, uri: Uri, relink: Boolean = false) {
+        val retained = !DocumentsContract.isTreeUri(uri) && retain(uri)
+        record(rom, uri, if (retained || relink) null else persistedReads())
+    }
+
+    private fun persistedReads() = resolver.persistedUriPermissions
+        .filter { it.isReadPermission }.mapTo(mutableSetOf()) { it.uri }
+
+    private fun record(rom: RomLoader.LoadedRom, uri: Uri, grants: Set<Uri>?) {
         val id = rom.sha256
+        // A temporary duplicate must not evict a durable link, even if its
+        // provider is offline. An explicit, identity-checked relink may move it.
+        if (grants != null && !uri.hasGrant(grants)) {
+            val previous = prefs.getString("$id.uri", null)?.let(Uri::parse)
+            if (previous != null && previous != uri && previous.hasGrant(grants)) return
+        }
         prefs.edit()
             .putString("$id.uri", uri.toString())
             .putString("$id.title", rom.title)
@@ -98,11 +112,7 @@ internal class GameLibrary(private val context: Context) {
     /** A stale grant or a duplicate is local to one document. Keep the first readable
      * location for a content identity throughout this scan. */
     internal suspend fun indexDocuments(candidates: List<Uri>, retained: Boolean): String {
-        // A provider may offer a one-session grant. Do not displace a working
-        // permanent location with a duplicate that will disappear on restart.
-        val existing = if (retained) emptyMap() else games().associateBy { it.id }
-        val grants = if (retained) emptySet() else resolver.persistedUriPermissions
-            .filter { it.isReadPermission }.mapTo(mutableSetOf()) { it.uri }
+        val grants = if (retained) null else persistedReads()
         val seen = mutableSetOf<String>()
         var skipped = 0
         for (uri in candidates) {
@@ -111,14 +121,7 @@ internal class GameLibrary(private val context: Context) {
             currentCoroutineContext().ensureActive()
             when {
                 rom == null -> skipped++
-                seen.add(rom.sha256) -> {
-                    val previous = existing[rom.sha256]?.let { Uri.parse(it.uri) }
-                    if (previous != null && previous != uri && previous.hasGrant(grants) &&
-                        readGame(previous, rom.sha256).isSuccess
-                    ) continue
-                    currentCoroutineContext().ensureActive()
-                    rememberGame(rom, uri)
-                }
+                seen.add(rom.sha256) -> record(rom, uri, grants)
             }
         }
         return "Linked ${seen.size} games · $skipped invalid or unreadable · ${candidates.size - seen.size - skipped} duplicates" +

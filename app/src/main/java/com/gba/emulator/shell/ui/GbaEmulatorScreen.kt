@@ -154,8 +154,7 @@ fun GbaEmulatorScreen(
                 val accepted = withContext(Dispatchers.IO) {
                     val ok = active || session.loadRom(loaded) == GbaRuntimeBridge.RuntimeStatus.Ok
                     if (ok && uri != null) {
-                        if (!android.provider.DocumentsContract.isTreeUri(uri)) library.retain(uri)
-                        library.rememberGame(loaded, uri)
+                        library.rememberGame(loaded, uri, relink = expected != null)
                     }
                     ok
                 }

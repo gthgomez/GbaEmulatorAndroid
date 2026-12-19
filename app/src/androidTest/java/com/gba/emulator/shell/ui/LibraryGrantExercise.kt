@@ -67,17 +67,22 @@ internal fun checkLibraryTreeGrants(context: Context, dir: File) {
         library.favorite(game)
         checkPlaytime(context, game.id)
 
-        permission(moved, "grant")
+        permission(moved, "temporary")
         val newFile = DocumentsContract.buildDocumentUriUsingTree(moved, "relinked.gba")
         assertFalse(persisted(moved))
         assertTrue(readable(newFile))
         // A transient duplicate must not replace a working, persisted folder link.
-        val temporary = runBlocking { library.indexDocuments(listOf(newFile), retained = false) }
+        assertFalse(library.retain(moved))
+        library.rememberGame(library.readGame(newFile, null).getOrThrow(), newFile)
+        assertEquals(firstFile.toString(), library.games().single { it.id == game.id }.uri)
+        val temporary = runBlocking { library.scan(moved) }
+        assertFalse(persisted(moved))
         assertTrue(temporary.startsWith("Linked 1 games · 0 invalid or unreadable · 0 duplicates"))
         assertTrue(temporary.contains("Temporary access only"))
         val before = GameLibrary(context).games().single { it.id == game.id }
         assertEquals(firstFile.toString(), before.uri)
 
+        permission(moved, "grant")
         permission(original, "revoke")
         assertFalse(readable(firstFile))
         assertFalse(persisted(original))
