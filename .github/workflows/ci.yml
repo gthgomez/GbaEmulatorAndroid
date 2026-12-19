@@ -6,22 +6,34 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Build both engine variants or replay a recorded pair
+        type: choice
+        options: [build, replay]
+        default: build
       run_id:
         description: Source CI run containing the packaged APKs
-        required: true
+        required: false
       artifact_id:
         description: APK pair artifact from that run
-        required: true
+        required: false
       app_sha256:
         description: Independently recorded application SHA-256
-        required: true
+        required: false
       test_sha256:
         description: Independently recorded instrumentation SHA-256
-        required: true
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.operation || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
-    if: github.event_name != 'workflow_dispatch'
+    if: inputs.operation != 'replay'
     name: Build + unit tests
     runs-on: ubuntu-latest
     strategy:
@@ -83,6 +95,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Bind application to checkout and allocate update version
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "GBA_APP_REVISION=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "GBA_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+
       - name: Build and run unit tests
         env:
           GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
@@ -111,6 +129,10 @@ jobs:
             qualification=locked
           fi
           python3 tools/android_apk_qualification.py "$app_apk" "$core_revision" "$qualification" "$lock_revision"
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$aapt" dump badging "$app_apk" > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.gba.emulator.shell.debug' versionCode='$GBA_VERSION_CODE'" "$RUNNER_TEMP/package.txt"
+          unzip -p "$app_apk" 'classes*.dex' | grep -aF "$GITHUB_SHA" > /dev/null
           cp "$app_apk" "$RUNNER_TEMP/android-qualification/"
           cp "$test_apk" "$RUNNER_TEMP/android-qualification/"
           (
@@ -122,6 +144,8 @@ jobs:
           test -n "$app_certificate"
           test "$app_certificate" = "$test_certificate"
           printf 'app_commit=%s\ncore_commit=%s\ncore_qualification=%s\ncore_lock=%s\napp_signer_sha256=%s\n' "$GITHUB_SHA" "$core_revision" "$qualification" "$lock_revision" "$app_certificate" > "$RUNNER_TEMP/android-qualification/BUILD-IDENTITY.txt"
+          head -1 "$RUNNER_TEMP/package.txt" >> "$RUNNER_TEMP/android-qualification/BUILD-IDENTITY.txt"
+          cat "$RUNNER_TEMP/android-qualification/"{BUILD-IDENTITY.txt,SHA256SUMS} >> "$GITHUB_STEP_SUMMARY"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$app_apk"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$test_apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$app_apk" > "$RUNNER_TEMP/android-qualification/APP-SIGNING-CERTIFICATE.txt"
@@ -133,7 +157,18 @@ jobs:
           name: android-apks-${{ matrix.qualification }}-${{ github.sha }}
           path: ${{ runner.temp }}/android-qualification/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+
+      - name: Build lower-version seed from the previous hosted baseline
+        env:
+          GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
+          GBA_CORE_OVERRIDE: ${{ matrix.qualification == 'development' && steps.core-dev.outputs.path || '' }}
+        run: |
+          git fetch --depth=1 origin 6b2c586b9bc355f32a8b0f01e4bec9bdf05f563f
+          git worktree add --detach "$RUNNER_TEMP/seed" FETCH_HEAD
+          cd "$RUNNER_TEMP/seed"
+          ./gradlew --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/seed.apk"
 
       - name: Enable hosted KVM access
         run: |
@@ -150,7 +185,7 @@ jobs:
           profile: pixel_2
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/run-apk-instrumentation.sh --lifecycle
+          script: bash tools/run-apk-instrumentation.sh --upgrade
 
       - name: Preserve per-test instrumentation results
         if: ${{ !cancelled() && (steps.android-runtime.outcome == 'success' || steps.android-runtime.outcome == 'failure') }}
@@ -160,8 +195,9 @@ jobs:
           path: |
             ${{ runner.temp }}/android-qualification/instrumentation-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
+            ${{ runner.temp }}/android-qualification/upgrade-results.txt
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30
 
       - name: Collect emulator diagnostics after a runtime failure
         if: ${{ failure() && steps.android-runtime.outcome == 'failure' }}
@@ -185,7 +221,7 @@ jobs:
           retention-days: 7
 
   audio-queue:
-    if: github.event_name != 'workflow_dispatch'
+    if: inputs.operation != 'replay'
     name: Native audio queue (${{ matrix.sanitizer }})
     runs-on: ubuntu-24.04
     strategy:
@@ -204,7 +240,7 @@ jobs:
           "$RUNNER_TEMP/stereo-pcm-queue"
 
   replay-packages:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'replay'
     name: Replay a previously packaged APK pair
     permissions:
       contents: read
@@ -249,4 +285,5 @@ jobs:
           path: |
             ${{ runner.temp }}/android-qualification/instrumentation-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
+            ${{ runner.temp }}/android-qualification/upgrade-results.txt
           if-no-files-found: warn

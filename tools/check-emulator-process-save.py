@@ -1,5 +1,6 @@
 """Exercise a guest-written SRAM save across two Android processes on a disposable AVD."""
 
+import argparse
 import hashlib
 import os
 import shlex
@@ -48,6 +49,9 @@ def cartridge(tag):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--upgrade", help="install this newer APK after the first verified flush")
+    args = parser.parse_args()
     serial = subprocess.check_output(["adb", "get-serialno"], text=True, timeout=10).strip()
     adb = ["adb", "-s", serial]
 
@@ -77,6 +81,16 @@ def main():
             raise RuntimeError("Process probe cartridge did not round-trip through the app cache")
         pids = []
         for marker in (0x31, 0x62):
+            if marker == 0x62 and args.upgrade:
+                def version():
+                    info = shell("dumpsys", "package", PACKAGE).stdout.decode()
+                    return int(info.split("versionCode=", 1)[1].split()[0])
+                before = version()
+                subprocess.run(adb + ["install", "-r", args.upgrade], check=True, timeout=120)
+                after = version()
+                if after <= before or shell("run-as", PACKAGE, "cat", save).stdout != raw:
+                    raise RuntimeError("In-place upgrade did not advance version and preserve save bytes")
+                print(f"Updated version {before} to {after}, verified unchanged SRAM envelope")
             shell("am", "start", "-W", "-n", PACKAGE + "/com.gba.emulator.shell.MainActivity")
             pid = shell("pidof", PACKAGE).stdout.strip().decode()
             if not pid.isdecimal() or pid in pids:

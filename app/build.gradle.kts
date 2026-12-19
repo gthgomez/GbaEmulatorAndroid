@@ -33,7 +33,10 @@ android {
         applicationId = "com.gba.emulator.shell"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = providers.environmentVariable("GBA_VERSION_CODE").orNull?.toInt() ?: 1
+        val revision = providers.environmentVariable("GBA_APP_REVISION").orNull ?: "local"
+        require(revision == "local" || revision.matches(Regex("[0-9a-f]{40}")))
+        buildConfigField("String", "APP_REVISION", "\"$revision\"")
         versionName = "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

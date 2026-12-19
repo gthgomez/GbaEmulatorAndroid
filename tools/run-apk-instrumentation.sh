@@ -6,7 +6,12 @@ app_apk="$qualification_dir/app-debug.apk"
 test_apk="$qualification_dir/app-debug-androidTest.apk"
 results="$qualification_dir/instrumentation-results.txt"
 
-adb install -r "$app_apk"
+if [[ "${1:-}" == "--upgrade" ]]; then
+    adb install -r "$RUNNER_TEMP/seed.apk"
+    python3 tools/check-emulator-process-save.py --upgrade "$app_apk" 2>&1 | tee "$qualification_dir/upgrade-results.txt"
+else
+    adb install -r "$app_apk"
+fi
 adb install -r -t "$test_apk"
 for package in com.gba.emulator.shell.debug com.gba.emulator.shell.debug.test; do
     installed_path="$(adb shell pm path "$package" | tr -d '\r')"
@@ -18,7 +23,7 @@ for package in com.gba.emulator.shell.debug com.gba.emulator.shell.debug.test; d
     sha256sum "$expected"
 done
 lifecycle_status=0
-if [[ "${1:-}" == "--lifecycle" ]]; then
+if [[ "${1:-}" == "--lifecycle" || "${1:-}" == "--upgrade" ]]; then
     python3 tools/check-emulator-process-save.py 2>&1 | tee "$qualification_dir/process-save-results.txt" || lifecycle_status=$?
 fi
 instrumentation="$(adb shell pm list instrumentation)"
