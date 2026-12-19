@@ -54,13 +54,16 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: 99fd4263a96cf8f5419a613352577f6dbd43a991
+            engine_revision: 648f624f00b52f05fc93289c9d85b2ad3f276bac
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Reject incomplete or unsafe recovery archive layouts with disposable data
         run: python3 -B tools/test-signing-recovery.py
+
+      - name: Reject missing or inconsistent runtime evidence
+        run: python3 -B tools/test-instrumentation-evidence.py
 
       - name: Check core qualification negative controls
         run: python3 tools/test-bootstrap-core.py
