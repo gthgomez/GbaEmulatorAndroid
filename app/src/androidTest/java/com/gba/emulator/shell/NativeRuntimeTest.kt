@@ -119,6 +119,52 @@ class NativeRuntimeTest {
             }
             reopened.loadSlot(first.sha256, StateSlot.One, preview.generation)
             assertArrayEquals(earlier, reopened.encodeSaveState()!!.bytes)
+            // A suspended SAF read completing after a ROM switch cannot
+            // apply untagged raw data to the newly active cartridge.
+            assertThrows(IOException::class.java) {
+                reopened.importCartridgeSaveFile(ByteArray(save.size), true, other.sha256)
+            }
+            assertThrows(IOException::class.java) { reopened.loadSaveState(earlier, other.sha256) }
+            assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
+            val pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
+            val audio = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
+            val exhausted = reopened.stepGameplayFrame(pixels, audio, maxInstructionSteps = 1)!!
+            assertTrue(!exhausted.frame.frameComplete)
+            assertEquals(exhausted.frame, reopened.gameplayFailure)
+            assertTrue(reopened.isStopped)
+            assertEquals(exhausted, reopened.stepGameplayFrame(pixels, audio))
+            assertEquals(exhausted.frame, reopened.stepFrame())
+            assertThrows(IOException::class.java) { reopened.loadSaveState(corrupted) }
+            assertTrue(reopened.isStopped)
+            assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.Ok, reopened.loadSaveState(earlier))
+            assertNull(reopened.gameplayFailure)
+            assertTrue(reopened.stepGameplayFrame(pixels, audio)!!.frame.frameComplete)
+            reopened.stepGameplayFrame(pixels, audio, maxInstructionSteps = 1)
+            assertTrue(reopened.isStopped)
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.reloadLastRom())
+            assertNull(reopened.gameplayFailure)
+            val trap = loadable(rom.clone().apply {
+                // Write 0x31 to SRAM, then trap on program_harness_test's
+                // unsupported opcode. These writes never form a valid frame.
+                java.nio.ByteBuffer.wrap(this).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .putInt(0xE3A0040Eu.toInt()).putInt(0xE3A01031u.toInt())
+                    .putInt(0xE5C01000u.toInt()).putInt(0xEC000000u.toInt())
+            })
+            val trapId = CartridgeSaveIdentity(trap.sha256, CartridgeMetadata.SaveType.Sram32k)
+            store.write(trapId, save, null)
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(trap))
+            val stopped = reopened.stepGameplayFrame(pixels, audio)!!
+            assertEquals(GbaRuntimeBridge.StopReason.UnsupportedInstruction, stopped.frame.stopReason)
+            reopened.notifyEmulationPaused().getOrThrow()
+            assertEquals(stopped, reopened.stepGameplayFrame(pixels, audio))
+            assertTrue(!reopened.hasCheckpoint())
+            assertArrayEquals(save, store.read(trapId))
+            assertArrayEquals(CartridgeSaveFile.encode(trapId, save), reopened.exportCartridgeSaveFile()!!.bytes)
+            assertTrue(SaveRecoveryCatalog(fixtureDir).list(trap.sha256).any {
+                CartridgeSaveFile.decode(trapId, Files.readAllBytes(it.path)).first() == 0x31.toByte()
+            })
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
+            assertNull(reopened.gameplayFailure)
             val newer = ByteArray(save.size) { 0x72.toByte() }
             assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok,
                 reopened.importCartridgeSaveFile(newer, legacyRaw = true))
