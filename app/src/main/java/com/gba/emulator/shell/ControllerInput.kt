@@ -50,18 +50,39 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     }
 
     fun motion(event: MotionEvent): Boolean {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false
+        return joystick(event.deviceId, event.actionMasked, event::getAxisValue)
+    }
+
+    internal inline fun joystick(deviceId: Int, action: Int, axis: (Int) -> Float): Boolean {
         if (target == null) return false
-        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
-        val pad = pads.getOrPut(event.deviceId) { Pad() }
-        pad.axes = profile.axes(
-            event.getAxisValue(MotionEvent.AXIS_X),
-            event.getAxisValue(MotionEvent.AXIS_Y),
-            event.getAxisValue(MotionEvent.AXIS_HAT_X),
-            event.getAxisValue(MotionEvent.AXIS_HAT_Y),
-            maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),
-            maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)),
+        if (action == MotionEvent.ACTION_CANCEL) return cancelAxes(deviceId)
+        if (action != MotionEvent.ACTION_MOVE) return false
+        val mask = profile.axes(
+            axis(MotionEvent.AXIS_X),
+            axis(MotionEvent.AXIS_Y),
+            axis(MotionEvent.AXIS_HAT_X),
+            axis(MotionEvent.AXIS_HAT_Y),
+            maxOf(axis(MotionEvent.AXIS_LTRIGGER), axis(MotionEvent.AXIS_BRAKE)),
+            maxOf(axis(MotionEvent.AXIS_RTRIGGER), axis(MotionEvent.AXIS_GAS)),
         )
+        updateAxes(deviceId, mask)
+        return true
+    }
+
+    private fun updateAxes(deviceId: Int, mask: Int) {
+        pads.getOrPut(deviceId) { Pad() }.axes = mask
         updateMask()
+    }
+
+    private fun cancelAxes(deviceId: Int): Boolean {
+        // Android may cancel an axis stream without a neutral MOVE. Discard
+        // queued deflections but preserve held keys, touch and other pads.
+        val pad = pads[deviceId] ?: return false
+        if (pad.axes != 0) {
+            pad.axes = 0
+            target?.resyncController(currentMask())
+        }
         return true
     }
 
