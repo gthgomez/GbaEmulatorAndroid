@@ -152,10 +152,25 @@ class GameplayDocumentTest {
                 shoulder.centerX() to shoulder.centerY(),
                 action.centerX() to action.centerY(),
             )) {
-                // Start temporarily overrides the first colour, and diagonal Up latches the second.
-                requirePresentedBars(landscape = true, first = Color.MAGENTA, second = Color.YELLOW)
+                // Orange requires exactly Start, Up, Right, R and A in the same KEYINPUT sample.
+                requirePresentedBars(landscape = true, first = Color.rgb(255, 123, 0), second = Color.YELLOW)
             }
-            // ACTION_CANCEL must release Start. A must also have latched under the held chord.
+            // Only a completely released keypad can show the latched green after cancellation.
+            requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
+            val down = boundsOf("D-pad Down")
+            val left = boundsOf("D-pad Left")
+            val leftShoulder = boundsOf("L Shoulder Button")
+            val b = boundsOf("B Button")
+            withPointers(listOf(
+                left.centerX() to down.centerY(),
+                leftShoulder.centerX() to leftShoulder.centerY(),
+                shoulder.centerX() to shoulder.centerY(),
+                action.centerX() to action.centerY(),
+                b.centerX() to b.centerY(),
+            )) {
+                // Purple requires the opposite diagonal, both shoulders and both action buttons.
+                requirePresentedBars(landscape = true, first = Color.rgb(123, 0, 255), second = Color.YELLOW)
+            }
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
             gamepadKey(KeyEvent.KEYCODE_BUTTON_B)
             awaitGuestStop()
@@ -486,17 +501,30 @@ class GameplayDocumentTest {
             0xE1D810B0u,                           // ldrh r1, [r8] (word 10)
             0xE3110001u, 0x03A03E3Eu,              // tst A, moveq r3, #0x03E0
             0xE3110040u, 0x03A04E3Eu, 0x0384401Fu, // tst Up, r4 = 0x03FF
-            0xE3110002u, 0x0A00000Bu,              // B branches to the unsupported opcode at word 30
-            0xE1A06003u, 0xE3110008u,              // normally use r3; test Start
-            0x03A06B1Fu, 0x0386601Fu,              // magenta (0x7C1F) only while Start is held
+            0xE1E07001u, 0xE1B07B07u,              // mvn r7, r1; lsls r7, r7, #22 (ten active-high bits)
+            0x01A06003u, 0x1A00000Au,              // moveq r6, r3 on release; bne held at word 31
+            0xE1A00000u, 0xE1A00000u,              // keep the stop PC at 0x08000078
             0xE0C260B2u, 0xE0C240B2u, 0xE2855004u, 0xE3550B4Bu,
             0x1AFFFFEEu,                           // bne word 10
             0xE3A02406u, 0xE3A05000u, 0xEAFFFFEBu, // reset VRAM cursor/count and redraw (word 10)
             0xEC000000u,                           // same explicit unsupported ARM opcode as program_harness_test
-
+            0xE3570502u, 0x0AFFFFFCu,              // held: cmp r7, #(2 << 22); beq stop for B alone
+            0xE3A06B1Fu, 0xE386601Fu,              // magenta for ordinary held keys (including Start)
+            0xE59F9048u, 0xE1570009u,              // ldr r9, [pc, #72]; cmp r7, r9
+            0x03A06E1Eu, 0x0386601Fu,              // orange only for the first exact chord
+            0xEA000009u,                           // b 0xC8, skipping the header and SRAM marker
         )
         val buffer = ByteBuffer.wrap(rom).order(ByteOrder.LITTLE_ENDIAN)
         program.forEach { buffer.putInt(it.toInt()) }
+        check(buffer.position() == 0xA0)
+        buffer.position(0xC8)
+        listOf(
+            0xE59F9010u, 0xE1570009u,              // ldr r9, [pc, #16]; cmp r7, r9
+            0x03A06B1Fu, 0x0386600Fu,              // purple only for the second exact chord
+            0xEAFFFFDEu,                           // b draw at word 22
+            0x159u shl 22,                         // Start + Up + Right + R + A
+            0x3A3u shl 22,                         // Down + Left + L + R + A + B
+        ).forEach { buffer.putInt(it.toInt()) }
         return rom
     }
 }
