@@ -193,12 +193,30 @@ class SaveRecoveryTest {
         val initial = ByteArray(identity.sizeBytes) { 1 }
         val confirmed = ByteArray(identity.sizeBytes) { 2 }
         store.write(identity, initial, null)
+        store.write(identity, initial, null)
+        assertTrue(catalog.list(identity.romSha256).isEmpty())
         store.write(identity, confirmed, initial)
         val before = catalog.list(identity.romSha256)
         store.write(identity, confirmed, initial)
         assertEquals(before, catalog.list(identity.romSha256))
         assertThrows(IOException::class.java) { store.write(identity, initial, initial) }
         assertArrayEquals(confirmed, store.read(identity))
+    }
+
+    @Test
+    fun deletedGenerationCannotBeRecreatedByStaleWriter() {
+        val identity = CartridgeSaveIdentity("a".repeat(64), CartridgeMetadata.SaveType.Eeprom512)
+        val store = CartridgeSaveStore(temporary.root)
+        val old = ByteArray(identity.sizeBytes) { 1 }
+        val next = ByteArray(identity.sizeBytes) { 2 }
+        store.write(identity, old, null)
+        val file = temporary.root.resolve("cartridge-saves/${identity.romSha256}.gbsv")
+        Files.move(file.toPath(), temporary.root.resolve("retained").toPath())
+        assertThrows(IOException::class.java) { store.write(identity, next, old) }
+        assertThrows(IOException::class.java) { store.write(identity, old, old) }
+        assertTrue(!file.exists())
+        store.replaceFromRecovery(identity, old)
+        assertArrayEquals(old, store.read(identity))
     }
 
     @Test

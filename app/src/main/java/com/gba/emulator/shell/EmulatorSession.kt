@@ -24,7 +24,10 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     val isStopped: Boolean get() = gameplayFailure != null
 
+    // The native power-on image is a clean baseline even before the first
+    // save exists. A missing file is only expected in that initial state.
     private var persistedSave: ByteArray? = null
+    private var expectedOnDisk: ByteArray? = null
     private var lastLoadedRom: RomLoader.LoadedRom? = null
     private var romWithSaveError: RomLoader.LoadedRom? = null
 
@@ -240,7 +243,8 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             store.retainPrevious(identity, save)
             return
         }
-        store.write(identity, save, persistedSave)
+        store.write(identity, save, expectedOnDisk)
+        expectedOnDisk = save
         persistedSave = save
     }
 
@@ -257,6 +261,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         lastLoadedRom = null
         romWithSaveError = null
         persistedSave = null
+        expectedOnDisk = null
         persisted
     }
 
@@ -307,7 +312,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
                 } else if (replacement != null) {
                     val old = previousSave ?: throw IOException("Could not capture cartridge save before import")
                     cartridgeSaves?.retainPrevious(checkNotNull(identity), old)
-                    cartridgeSaves?.write(checkNotNull(identity), replacement, old)
+                    cartridgeSaves?.write(checkNotNull(identity), replacement, expectedOnDisk)
                 }
                 data
             } catch (failure: IOException) {
@@ -333,6 +338,9 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             appliedButtonMask = null
             lastLoadedRom = loaded
             romWithSaveError = null
+            // A reload can carry an unwritten power-on image across runtimes.
+            // Keep its original disk expectation until an actual commit.
+            if (previousSave == null || replacement != null) expectedOnDisk = restore
             persistedSave = saved
             status
         } finally {

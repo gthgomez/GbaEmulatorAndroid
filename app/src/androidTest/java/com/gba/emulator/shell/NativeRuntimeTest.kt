@@ -112,10 +112,20 @@ class NativeRuntimeTest {
         val reopened = EmulatorSession(store)
         try {
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(first))
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
             assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok, session.importCartridgeSaveFile(save, legacyRaw = true))
             val encoded = checkNotNull(session.exportCartridgeSaveFile()).bytes
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
             assertArrayEquals(encoded, session.exportCartridgeSaveFile()!!.bytes)
+            val confirmed = fixtureDir.resolve("cartridge-saves/${first.sha256}.gbsv")
+            val moved = fixtureDir.resolve("retained")
+            Files.move(confirmed.toPath(), moved.toPath())
+            assertThrows(IOException::class.java) {
+                session.importCartridgeSaveFile(ByteArray(save.size) { 7 }, legacyRaw = true)
+            }
+            assertTrue(!confirmed.exists())
+            assertArrayEquals(encoded, session.exportCartridgeSaveFile()!!.bytes)
+            Files.move(moved.toPath(), confirmed.toPath())
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(other))
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)

@@ -112,6 +112,9 @@ internal class CartridgeSaveStore(filesDir: File) {
 
     fun write(identity: CartridgeSaveIdentity, payload: ByteArray, expectedPrevious: ByteArray?) = withSaveLock(directory) {
         val previous = read(identity)
+        if (previous == null && expectedPrevious != null) {
+            throw IOException("Cartridge save disappeared after the game loaded. Preserve current progress before reopening.")
+        }
         if (previous != null && expectedPrevious?.contentEquals(previous) != true) {
             // A failed directory sync may have exposed the complete new file.
             // An identical retry can finish the sync without replacing anything.
