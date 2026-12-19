@@ -67,7 +67,7 @@ class GameplayDocumentTest {
                 click("Android immersive help") {
                     it.packageName == "android" && it.viewIdResourceName == "android:id/ok"
                 }
-                automation.waitForIdle(400, 5_000)
+                requireGone("immersive help") { it.viewIdResourceName == "android:id/immersive_cling_title" }
             }
             requireNode("game title") { it.text?.toString() == "PERSISTTEST" }
             requirePresentedBars()
@@ -89,7 +89,6 @@ class GameplayDocumentTest {
                 requireNode("temporary speed while held") { it.text?.toString() in listOf("2×", "2x") }
             }
             requireSpeed("1×")
-            automation.waitForIdle(300, 5_000)
             assertTrue("Cancelling a hold must release fast-forward",
                 awaitNode(250) { it.text?.toString() in listOf("2×", "2x") } == null)
             click("Pause for persistent speed") { it.contentDescription?.toString() == "Pause game" }
@@ -164,7 +163,7 @@ class GameplayDocumentTest {
             click("Library after stop") { it.text?.toString() == "Return to library" }
             // Wait for the outgoing play screen to leave before checking the new instance.
             requireNode("stop retained by the library") { it.text?.toString()?.startsWith("Review stop ·") == true }
-            automation.waitForIdle(400, 5_000)
+            requireGone("outgoing pause menu") { it.text?.toString() == "Return to library" }
             click("Inspect stopped game") { it.text?.toString()?.startsWith("Review stop ·") == true }
             requireNode("Trap retained through library round trip") {
                 it.text?.toString()?.contains("Stopped (UnsupportedInstruction) at PC 0x8000078") == true
@@ -256,14 +255,13 @@ class GameplayDocumentTest {
                 it.contentDescription?.toString() in listOf("Show roots", "Open navigation drawer")
             }
             requireNode("document location drawer") { it.viewIdResourceName?.substringAfterLast('/') == "roots_list" }
-            automation.waitForIdle(500, 5_000)
             tap("Downloads location") { node ->
                 node.text?.toString() == "Downloads" && generateSequence(node.parent) { it.parent }
                     .any { it.viewIdResourceName?.substringAfterLast('/') == "roots_list" }
             }
             requireNode("Downloads breadcrumb", ::downloadsBreadcrumb)
         }
-        automation.waitForIdle(300, 5_000)
+        requireGone("location drawer") { it.viewIdResourceName?.substringAfterLast('/') == "roots_list" }
         val title = requireNode(name) { it.text?.toString() == name }
         // DocumentsUI handles accessibility activation on the RecyclerView item itself.
         // The filename and thumbnail are separate descendants in its grid layout.
@@ -333,9 +331,30 @@ class GameplayDocumentTest {
             enabledButton(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
     }
 
+    // A busy provider can emit unrelated accessibility events indefinitely.
+    // Observe the transition and the actual tap target instead of global idle.
+    private fun requireGone(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            val root = automation.rootInActiveWindow
+            if (root != null && root.isVisibleToUser && findNode(root, predicate) == null) return
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Still visible: $description. ${windowControls()}")
+    }
+
     private fun tap(description: String, holdMillis: Int = 0, predicate: (AccessibilityNodeInfo) -> Boolean) {
         val bounds = Rect()
-        requireNode(description, predicate).getBoundsInScreen(bounds)
+        var since = SystemClock.uptimeMillis()
+        requireNode("stable $description") { node ->
+            if (!predicate(node)) return@requireNode false
+            val current = Rect().also(node::getBoundsInScreen)
+            if (current != bounds) {
+                bounds.set(current)
+                since = SystemClock.uptimeMillis()
+            }
+            !current.isEmpty && SystemClock.uptimeMillis() - since >= 250
+        }
         check(bounds.width() > 0 && bounds.height() > 0) { "$description has no visible bounds" }
         val x = bounds.centerX()
         val y = bounds.centerY()
