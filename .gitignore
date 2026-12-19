@@ -36,3 +36,7 @@ commitPlan*.json
 
 # Bootstrapped core dependency (tools/bootstrap-core.py)
 /deps/
+
+# Development identity recovery material must remain outside the checkout.
+GBA-recovery-code*.txt
+GBA-development-*.asc

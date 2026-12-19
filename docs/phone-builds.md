@@ -21,3 +21,16 @@ On a trusted cloud workspace verify the archive digest against the Actions API, 
 Attach the signed pair, SHA256SUMS and a lower-version same-signer seed.apk to a development prerelease named dev-VERSION-SHORTSHA. Run **delivery** with the tag and all three independent hashes. It downloads the published files, verifies the pinned signer, checks upgrade continuity on a disposable emulator and compares the installed bytes before instrumentation. Mark the build tested only after this run passes. Keep key custody separate from checkout and PR jobs. If the original signer is unavailable, an in-place update is unavailable.
 
 For extra layout coverage, repeat a **replay** or **delivery** dispatch with **tall** or **tablet** selected. The tall profile requests 1080×2340 at 420 dpi, 130% text, a simulated camera hole and gesture navigation. The tablet profile requests 1200×1920 at 240 dpi and 150% text. Each starts a disposable hosted emulator and runs the same gameplay assertions in both orientations. These checks sample visible game pixels and actions. They cannot certify Samsung-specific behavior, physical latency or the absence of all clipping.
+
+## Recovering the development signer
+
+An Android update requires the original signer and an increasing version code. A different job's debug key cannot substitute for it. Keep the encrypted recovery archive under owner-only access and the high-entropy recovery code separately in a password manager. Avoid screenshots, chat text, repository contents and build logs for either secret. Do not upload a signing key to Actions. The phone only needs the published application APK.
+
+In a private, trusted signing workspace, verify the source commit, APK pair and archive digests first. Use the reviewed recovery utility from a trusted checkout, separate from the candidate under test. It accepts the encrypted backup and the path to a private file containing the code. Use a private ephemeral filesystem for TMPDIR. Use GnuPG 2.4, a JDK with keytool and Android build tools 36.0.0. Never use a command-line password.
+
+```sh
+umask 077
+python3 tools/sign-with-recovery.py "$BACKUP" "$CODE_FILE" "$REVIEWED_PAIR" "$NEW_OUTPUT"
+```
+
+The utility refuses CI, checks archive membership and verifies the certificate against the pinned development fingerprint before signing. It removes transient files on normal return or failure. A hard kill can leave files, so destroy the private temporary volume afterward. Keep both recovery factors out of the checkout. Do not rely on workspace persistence. Validate both APKs and repeat the published delivery test before declaring the release ready. Lost access to both the live signer and recovery material prevents updates under this identity.

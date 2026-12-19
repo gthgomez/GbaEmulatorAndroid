@@ -59,6 +59,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Reject incomplete or unsafe recovery archive layouts with disposable data
+        run: python3 -B tools/test-signing-recovery.py
+
       - name: Check core qualification negative controls
         run: python3 tools/test-bootstrap-core.py
 
