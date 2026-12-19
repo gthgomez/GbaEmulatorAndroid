@@ -27,3 +27,9 @@ After fast-forward, listen for delayed sound. On a speed reduction, the consumer
 A continuous hour requires a single unpaused gameplay loop. Several visits totaling an hour show as cumulative, with the longest visit reported separately. After unexpected process death the last saved totals carry forward as a separate segment on the same build. Save the report before updating.
 
 Compare average guest fps with Canvas posts per second. If gameplay stays near 59.73 fps but posts fall behind, check skipped submissions and post gaps over 50 ms. A minute row samples recent guest and post gaps separately, using up to 600 observations for each percentile. These are rolling windows, so they can miss a short stall between rows. Counters are cumulative across visits. A missing stream counts submitted audio frames with no active output. Intentional mute and fast-forward may submit no audio. Confirm audible behavior separately.
+
+## Installed test evidence
+
+Qualification checks a separate Oboe invocation, seven product methods, all four synthetic runs in A/B/B/A order (B enables periodic video readback), matching output and machine fingerprints, and a heap reading after 32 runtime lifecycles. Run `python3 tools/test-instrumentation-evidence.py` for host rejection controls. To recheck downloaded evidence use `python3 tools/verify_instrumentation.py oboe-results.txt instrumentation-results.txt`.
+
+Use `--replay` only for historical Oboe-enabled test APKs that predate workload hashes and elapsed nanoseconds. For earlier seven-test APKs use the original workflow revision matching that pair. New builds and upgrade qualification require both invocations and the full timing fields.
