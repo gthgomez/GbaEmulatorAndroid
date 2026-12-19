@@ -12,7 +12,11 @@ internal data class TouchProfile(
     val opacity: Float = 0.85f,
     val feedback: Feedback = Feedback.Light,
     val visible: Boolean = true,
-)
+) {
+    companion object {
+        fun defaults(wide: Boolean) = TouchProfile(opacity = if (wide) 0.75f else 1f)
+    }
+}
 
 internal data class TouchTarget(
     val bit: Int,

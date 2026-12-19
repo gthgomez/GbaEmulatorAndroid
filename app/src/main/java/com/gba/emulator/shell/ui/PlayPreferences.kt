@@ -8,7 +8,7 @@ internal class PlayPreferences(private val store: SharedPreferences) {
 
     fun profile(wide: Boolean): TouchProfile {
         val p = prefix(wide)
-        val defaults = TouchProfile(opacity = if (wide) 0.75f else 1f)
+        val defaults = TouchProfile.defaults(wide)
         fun setting(name: String, default: Float, range: ClosedFloatingPointRange<Float>) =
             store.getFloat(p + name, default).takeIf { it in range } ?: default
         return TouchProfile(

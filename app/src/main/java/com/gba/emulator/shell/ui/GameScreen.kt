@@ -275,34 +275,40 @@ internal fun GameScreen(
             }
         }
         Row(
-            Modifier.align(Alignment.TopCenter)
-                .width(if (wide && touch.visible) minOf(288.dp, maxWidth * 0.57f) else maxWidth)
+            Modifier.align(if (touch.visible) Alignment.TopCenter else Alignment.TopStart)
+                .width(when {
+                    !touch.visible -> 48.dp
+                    wide -> minOf(288.dp, maxWidth * 0.57f)
+                    else -> maxWidth
+                })
                 .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(24.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = ::pause, enabled = !menuOpen) {
                 Icon(Icons.Default.Pause, "Pause game", tint = Color.White)
             }
-            Text(
-                romTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
-            )
-            if (playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One) {
-                Text(playbackSpeed.label, color = FlowframeColors.SkyNeon, maxLines = 1)
-            }
-            Box(
-                Modifier.size(48.dp)
-                    .semantics { contentDescription = "Hold for double speed at 1×" }
-                    .pointerInput(acceptingInput) {
-                        if (!acceptingInput) return@pointerInput
-                        detectTapGestures(onPress = {
-                            boosting = true
-                            try { tryAwaitRelease() } finally { boosting = false }
-                        })
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.FastForward, null, tint = if (boosting) FlowframeColors.SkyNeon else Color.White)
+            if (touch.visible) {
+                Text(
+                    romTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
+                )
+                if (playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One) {
+                    Text(playbackSpeed.label, color = FlowframeColors.SkyNeon, maxLines = 1)
+                }
+                Box(
+                    Modifier.size(48.dp)
+                        .semantics { contentDescription = "Hold for double speed at 1×" }
+                        .pointerInput(acceptingInput) {
+                            if (!acceptingInput) return@pointerInput
+                            detectTapGestures(onPress = {
+                                boosting = true
+                                try { tryAwaitRelease() } finally { boosting = false }
+                            })
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.FastForward, null, tint = if (boosting) FlowframeColors.SkyNeon else Color.White)
+                }
             }
         }
         Box(Modifier.align(Alignment.TopCenter).padding(top = 52.dp)) {

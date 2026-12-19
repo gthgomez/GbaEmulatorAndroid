@@ -120,7 +120,7 @@ internal fun PlayMenu(
                                     }
                                     if (debugInfo.isNotEmpty()) Text(debugInfo, style = MaterialTheme.typography.bodySmall)
                                 }
-                                Page.Touch -> TouchSettings(touch, onTouch)
+                                Page.Touch -> TouchSettings(wide, touch, onTouch)
                                 Page.Gamepad -> PadSettings(gamepad, onGamepad)
                                 Page.Restart -> {
                                     Text("Return to the game’s startup screen? Any unsaved progress will be lost.")
@@ -150,7 +150,7 @@ private fun Adjustment(label: String, value: Float, range: ClosedFloatingPointRa
 }
 
 @Composable
-private fun TouchSettings(touch: TouchProfile, change: (TouchProfile) -> Unit) {
+private fun TouchSettings(wide: Boolean, touch: TouchProfile, change: (TouchProfile) -> Unit) {
     Toggle("Show touch controls", touch.visible) { change(touch.copy(visible = it)) }
     Text("Try the layout here. Preview taps do not reach your game.")
     TouchGameControls(touch, {}, Modifier.fillMaxWidth().height(272.dp).background(FlowframeColors.PlayStageBlack))
@@ -164,7 +164,7 @@ private fun TouchSettings(touch: TouchProfile, change: (TouchProfile) -> Unit) {
     Adjustment("Distance from edge", touch.inset, 0f..1f) { change(touch.copy(inset = it)) }
     Adjustment("Vertical position", touch.height, 0f..1f) { change(touch.copy(height = it)) }
     Adjustment("Opacity", touch.opacity, 0.35f..1f) { change(touch.copy(opacity = it)) }
-    TextButton(onClick = { change(TouchProfile()) }) { Text("Reset layout") }
+    TextButton(onClick = { change(TouchProfile.defaults(wide)) }) { Text("Reset layout") }
 }
 
 @Composable
