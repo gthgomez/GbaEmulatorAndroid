@@ -48,6 +48,23 @@ def cartridge(tag):
     return bytes(rom)
 
 
+def verify_recovery(shell, sha, original):
+    """Only inspect copies generated on the second, current-app boot."""
+    for kind in ("automatic", "upgrade"):
+        directory = f"files/save-recovery/{sha}/Cartridge/{kind}"
+        # The host must expand nothing. Only the app UID can walk the sandbox.
+        entries = shell("run-as", PACKAGE, "ls", "-1", directory).stdout.splitlines()
+        if not entries:
+            raise RuntimeError(f"No {kind} recovery generations found")
+        for entry in entries:
+            path = f"{directory}/{entry.decode('ascii')}/previous"
+            if shell("run-as", PACKAGE, "cat", path).stdout == original:
+                break
+        else:
+            raise RuntimeError(f"No {kind} recovery copy matches the first verified SRAM envelope")
+        print(f"Verified {kind} backup sha256={hashlib.sha256(original).hexdigest()}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--upgrade", help="install this newer APK after the first verified flush")
@@ -73,6 +90,8 @@ def main():
     # No actual debug cache fixture or prior save may be displaced.
     shell("run-as", PACKAGE, "test", "!", "-e", FIXTURE)
     shell("run-as", PACKAGE, "test", "!", "-e", save)
+    shell("run-as", PACKAGE, "test", "!", "-e", f"files/save-recovery/{sha}")
+    shell("run-as", PACKAGE, "test", "!", "-e", f"files/snapshots/{sha}")
     shell("am", "force-stop", PACKAGE)
     # Noclobber opens this regular file exclusively. App SELinux contexts can forbid hard links.
     shell("run-as", PACKAGE, "sh", "-c", f"set -C; cat > {FIXTURE}", data=rom)
@@ -80,6 +99,7 @@ def main():
         if shell("run-as", PACKAGE, "cat", FIXTURE).stdout != rom:
             raise RuntimeError("Process probe cartridge did not round-trip through the app cache")
         pids = []
+        original = None
         for marker in (0x31, 0x62):
             if marker == 0x62 and args.upgrade:
                 def version():
@@ -119,11 +139,18 @@ def main():
             if (raw[:8] != struct.pack(">II", 0x47425331, 1) or raw[8:72] != sha.encode() or
                     raw[72:104] != hashlib.sha256(raw[104:]).digest()):
                 raise RuntimeError("Persisted ROM identity, SRAM type, or payload checksum disagrees")
+            if marker == 0x31:
+                original = raw
+            else:
+                # The debug cache launch starts from the cartridge, bypassing
+                # the library's interactive checkpoint prompt. Only a true
+                # cold boot with the first marker advances the guest to 0x62.
+                verify_recovery(shell, sha, original)
             print(f"pid={pid} guest_marker={marker:#x} save_sha256={hashlib.sha256(raw).hexdigest()}", flush=True)
             shell("am", "force-stop", PACKAGE)
             if shell("pidof", PACKAGE, check=False).stdout.strip():
                 raise RuntimeError("The target process survived the requested stop")
-        print("PASS: two cold processes, two guest-written markers, two verified SRAM files")
+        print("PASS: two cold processes, two guest-written markers, two verified SRAM files and matching backups")
     finally:
         if shell("run-as", PACKAGE, "cat", FIXTURE, check=False).stdout == rom:
             shell("run-as", PACKAGE, "rm", FIXTURE)
