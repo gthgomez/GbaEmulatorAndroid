@@ -1,6 +1,7 @@
 package com.gba.emulator.shell.ui
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
@@ -157,6 +158,31 @@ class GameViewportSurfaceController {
         return bitmap
     }
 
+    /** Same draw path for a locked Surface buffer and the offline Canvas probe.
+     * Call on the presentation thread only. The paint and scratch coordinates are reused. */
+    internal fun drawFrame(canvas: Canvas, frameBitmap: Bitmap, viewWidth: Int, viewHeight: Int) {
+        val scale = viewportScale(viewWidth, viewHeight, integerScale)
+        val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).toInt()
+        val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).toInt()
+        val left = (viewWidth - drawnWidth) / 2
+        val top = (viewHeight - drawnHeight) / 2
+        dstRect.set(left, top, left + drawnWidth, top + drawnHeight)
+        // Clear letterboxes on every acquired buffer, including after resize.
+        if (drawnWidth != viewWidth || drawnHeight != viewHeight) canvas.drawColor(Color.BLACK)
+        canvas.drawBitmap(frameBitmap, srcRect, dstRect, paint)
+        if (lcdFilter && scale >= 2f) {
+            lcdPaint.strokeWidth = (scale * 0.25f).coerceAtLeast(1f)
+            repeat(GbaRuntimeBridge.SCREEN_HEIGHT) { row ->
+                val y = top + (row + 1) * scale - lcdPaint.strokeWidth / 2
+                scanlines[row * 4] = left.toFloat()
+                scanlines[row * 4 + 1] = y
+                scanlines[row * 4 + 2] = (left + drawnWidth).toFloat()
+                scanlines[row * 4 + 3] = y
+            }
+            canvas.drawLines(scanlines, lcdPaint)
+        }
+    }
+
     /**
      * Draws [frameBitmap] onto the surface and posts it. Safe to call from the emulation loop
      * thread (classic render-thread pattern); bails out without locking when the surface is not
@@ -195,26 +221,7 @@ class GameViewportSurfaceController {
             if (viewWidth <= 0 || viewHeight <= 0) {
                 return PresentResult.InvalidDimensions
             }
-            val scale = viewportScale(viewWidth, viewHeight, integerScale)
-            val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).toInt()
-            val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).toInt()
-            val left = (viewWidth - drawnWidth) / 2
-            val top = (viewHeight - drawnHeight) / 2
-            dstRect.set(left, top, left + drawnWidth, top + drawnHeight)
-            // Clear letterboxes on every acquired buffer, including after resize.
-            if (drawnWidth != viewWidth || drawnHeight != viewHeight) canvas.drawColor(Color.BLACK)
-            canvas.drawBitmap(frameBitmap, srcRect, dstRect, paint)
-            if (lcdFilter && scale >= 2f) {
-                lcdPaint.strokeWidth = (scale * 0.25f).coerceAtLeast(1f)
-                repeat(GbaRuntimeBridge.SCREEN_HEIGHT) { row ->
-                    val y = top + (row + 1) * scale - lcdPaint.strokeWidth / 2
-                    scanlines[row * 4] = left.toFloat()
-                    scanlines[row * 4 + 1] = y
-                    scanlines[row * 4 + 2] = (left + drawnWidth).toFloat()
-                    scanlines[row * 4 + 3] = y
-                }
-                canvas.drawLines(scanlines, lcdPaint)
-            }
+            drawFrame(canvas, frameBitmap, viewWidth, viewHeight)
         } finally {
             holder.unlockCanvasAndPost(canvas)
             lastPresentNanos = System.nanoTime() - presentStartNanos

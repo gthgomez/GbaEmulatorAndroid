@@ -55,7 +55,9 @@ class DiagnosticProbeTest {
             assertTrue(runtime.summary, runtime.passed)
         }
         val delta = android.os.Debug.getNativeHeapAllocatedSize() - before
+        val canvas = checkViewportDrawing()
         instrumentation.sendStatus(2, android.os.Bundle().apply {
+            putString("canvas", canvas)
             putString("lifecycle", "32 create/load/step/destroy cycles, process native heap delta bytes=$delta")
         })
         assertTrue(a.savesOk && b.savesOk)
