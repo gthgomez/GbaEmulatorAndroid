@@ -218,7 +218,7 @@ internal fun GameScreen(
                 withContext(emulation) {
                     GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
                         .run(
-                            romTitle, restartGeneration, false, { controls }, keypad,
+                            restartGeneration, { controls }, keypad,
                             reportSaveError = { error ->
                                 Log.w(LOG_TAG, "Cartridge save could not be written", error)
                                 scope.launch { overlayText = "Cartridge save could not be written. ${error.message}" }
