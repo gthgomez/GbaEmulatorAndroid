@@ -105,6 +105,8 @@ object GbaRuntimeBridge {
     external fun nativeDestroy(handle: Long)
     external fun nativeReset(handle: Long): Int
     external fun nativeLoadRom(handle: Long, rom: ByteArray): Int
+    external fun nativeSupportsRtcSeed(): Boolean
+    private external fun nativeLoadRomAt(handle: Long, rom: ByteArray, calendar: ByteArray): Int
     external fun nativeSetButtonMask(handle: Long, pressedMask: Int): Int
     external fun nativeSeedDemoEnvironment(handle: Long): Int
     external fun nativeStepFrame(handle: Long, maxSteps: Int): LongArray
@@ -133,6 +135,12 @@ object GbaRuntimeBridge {
 
     fun loadRom(handle: Long, rom: ByteArray): RuntimeStatus =
         RuntimeStatus.fromCode(nativeLoadRom(handle, rom))
+
+    /** Only a new gameplay session receives a host clock. Snapshot reads never reseed it. */
+    internal fun loadGame(handle: Long, rom: ByteArray, now: java.time.LocalDateTime = java.time.LocalDateTime.now()): RuntimeStatus {
+        val calendar = cartridgeCalendar(now) ?: return loadRom(handle, rom)
+        return RuntimeStatus.fromCode(nativeLoadRomAt(handle, rom, calendar))
+    }
 
     fun setButtonMask(handle: Long, pressedMask: Int): RuntimeStatus =
         RuntimeStatus.fromCode(nativeSetButtonMask(handle, pressedMask))

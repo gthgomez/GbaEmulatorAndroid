@@ -54,6 +54,7 @@ class NativeRuntimeTest {
 
     @Test
     fun rejectsWrongRomStateWithoutChangingLiveSession() = GbaRuntimeBridge.withHandle { live ->
+        verifyClockBootAndReplay(live)
         val rom = SyntheticRom.buildPersistenceTestRom()
         val other = rom.copyOf().also { it[it.lastIndex] = 0x52.toByte() }
         val foreignState = GbaRuntimeBridge.withHandle { scratch ->
@@ -68,6 +69,30 @@ class NativeRuntimeTest {
         assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall,
             GbaRuntimeBridge.loadSaveState(live, byteArrayOf(1)))
         assertEquals(originalHash, GbaRuntimeBridge.sessionStateHash(live))
+    }
+
+    private fun verifyClockBootAndReplay(handle: Long) {
+        val plain = SyntheticRom.buildPersistenceTestRom()
+        val clock = plain + "SIIRTC_V001".toByteArray()
+        val leapDay = java.time.LocalDateTime.of(2024, 2, 29, 12, 0)
+        fun boot(rom: ByteArray, day: Long): Long {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok,
+                GbaRuntimeBridge.loadGame(handle, rom, leapDay.plusDays(day)))
+            return GbaRuntimeBridge.sessionStateHash(handle)
+        }
+        assertEquals(boot(plain, 0), boot(plain, 1))
+        val first = boot(clock, 0)
+        val snapshot = checkNotNull(GbaRuntimeBridge.encodeSaveState(handle))
+        val later = boot(clock, 1)
+        if (GbaRuntimeBridge.nativeSupportsRtcSeed()) {
+            assertTrue("RTC cartridge must see the supplied launch day", first != later)
+        } else {
+            assertEquals("Legacy pins keep their deterministic startup", first, later)
+        }
+        assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.Ok,
+            GbaRuntimeBridge.loadSaveState(handle, snapshot))
+        assertEquals(first, GbaRuntimeBridge.sessionStateHash(handle))
+        assertEquals(first, boot(clock, 0))
     }
 
     @Test

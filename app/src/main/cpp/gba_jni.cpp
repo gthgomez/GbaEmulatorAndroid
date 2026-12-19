@@ -212,9 +212,17 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeReset(JNIEnv*, jclass, jlong 
   return runtime_status_to_java(as_runtime(handle)->reset());
 }
 
-extern "C" JNIEXPORT jint JNICALL
-Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadRom(JNIEnv* env, jclass, jlong handle,
-                                                           jbyteArray rom_bytes) {
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSupportsRtcSeed(JNIEnv*, jclass) {
+#ifdef GBA_ANDROID_RUNTIME_HAS_RTC_SEED
+  return JNI_TRUE;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+static jint load_runtime_rom(JNIEnv* env, jlong handle, jbyteArray rom_bytes,
+                             jbyteArray calendar_bytes) {
   if (handle == 0 || rom_bytes == nullptr) {
     return runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument);
   }
@@ -230,7 +238,37 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadRom(JNIEnv* env, jclass, 
   std::copy(reinterpret_cast<const std::uint8_t*>(elements),
             reinterpret_cast<const std::uint8_t*>(elements) + size, rom.begin());
   env->ReleaseByteArrayElements(rom_bytes, elements, JNI_ABORT);
+#ifdef GBA_ANDROID_RUNTIME_HAS_RTC_SEED
+  if (calendar_bytes != nullptr) {
+    gba::core::CartridgeRtc::Calendar clock{};
+    if (env->GetArrayLength(calendar_bytes) != static_cast<jsize>(clock.size())) {
+      return runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument);
+    }
+    env->GetByteArrayRegion(calendar_bytes, 0, static_cast<jsize>(clock.size()),
+                            reinterpret_cast<jbyte*>(clock.data()));
+    if (env->ExceptionCheck()) {
+      return runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument);
+    }
+    return runtime_status_to_java(as_runtime(handle)->load_rom_at(rom, clock));
+  }
+#else
+  // Legacy core pins have no host clock API. Preserve their ordinary boot.
+  (void)calendar_bytes;
+#endif
   return runtime_status_to_java(as_runtime(handle)->load_rom(rom));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadRom(JNIEnv* env, jclass, jlong handle,
+                                                          jbyteArray rom_bytes) {
+  return load_runtime_rom(env, handle, rom_bytes, nullptr);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeLoadRomAt(JNIEnv* env, jclass, jlong handle,
+                                                            jbyteArray rom_bytes,
+                                                            jbyteArray calendar_bytes) {
+  return load_runtime_rom(env, handle, rom_bytes, calendar_bytes);
 }
 
 extern "C" JNIEXPORT jint JNICALL

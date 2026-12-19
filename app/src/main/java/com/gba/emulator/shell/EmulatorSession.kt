@@ -287,7 +287,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         val next = GbaRuntimeBridge.nativeCreate()
         check(next != 0L) { "nativeCreate failed" }
         return try {
-            val status = GbaRuntimeBridge.loadRom(next, loaded.bytes)
+            val status = GbaRuntimeBridge.loadGame(next, loaded.bytes)
             if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return status
             val identity = saveIdentity(next, loaded)
             val restore = try {
