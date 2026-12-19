@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <chrono>
 
 namespace {
 
@@ -18,6 +19,7 @@ constexpr int32_t kOboeBufferCapacityFrames = 4096;
 constexpr std::size_t kPrerollFrames = 2 * 549;
 using AudioQueue = StereoPcmQueue<kRingCapacityFrames>;
 
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 static_assert(std::atomic<float>::is_always_lock_free);
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
@@ -28,6 +30,7 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
  public:
   oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audio_data,
                                         int32_t num_frames) override {
+    const auto started = std::chrono::steady_clock::now();
     auto* out = static_cast<std::int16_t*>(audio_data);
     const auto frames = static_cast<std::size_t>(num_frames);
     const bool steady = steady_music.load(std::memory_order_relaxed);
@@ -38,13 +41,14 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
       trim_events.fetch_add(1, std::memory_order_relaxed);
       trimmed_frames.fetch_add(static_cast<std::uint32_t>(read.discarded), std::memory_order_relaxed);
     }
-    if (read.frames < frames) {
-      const auto silence = (frames - read.frames) * AudioQueue::kChannels;
-      std::memset(out + read.frames * AudioQueue::kChannels, 0, silence * sizeof(*out));
-      underrun_frames.fetch_add(static_cast<std::uint32_t>(frames - read.frames),
-                                std::memory_order_relaxed);
-      playback_underruns.fetch_add(1, std::memory_order_relaxed);
+    dropouts.fill_missing(out, read.frames, frames);
+    // Only this stream's callback writes these counters. Never lock or log on this thread.
+    const auto ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - started).count());
+    if (ns > max_callback_ns.load(std::memory_order_relaxed)) {
+      max_callback_ns.store(ns, std::memory_order_relaxed);
     }
+    callback_count.fetch_add(1, std::memory_order_relaxed);
     return oboe::DataCallbackResult::Continue;
   }
 
@@ -58,8 +62,9 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
   }
 
   AudioQueue ring;
-  std::atomic<std::uint32_t> playback_underruns{0};
-  std::atomic<std::uint32_t> underrun_frames{0};
+  std::atomic<std::uint64_t> callback_count{0};
+  std::atomic<std::uint64_t> max_callback_ns{0};
+  StereoDropouts dropouts;
   std::atomic<std::uint32_t> trim_events{0};
   std::atomic<std::uint32_t> trimmed_frames{0};
   std::atomic<float> playback_rate{1.0f};
@@ -168,7 +173,7 @@ void GbaApuAudioOutput::stop_locked() {
   const auto remaining = holder_->callback->ring.available_frames();
   const bool disconnected = holder_->callback->failed.load(std::memory_order_acquire);
   const auto trimmed = holder_->callback->trimmed_frames.load(std::memory_order_relaxed);
-  const auto underruns = holder_->callback->playback_underruns.load(std::memory_order_relaxed);
+  const auto underruns = holder_->callback->dropouts.callbacks.load(std::memory_order_relaxed);
   __android_log_print(ANDROID_LOG_DEBUG, kTag,
                       "audio stream stopped: disconnected=%d queued_frames_discarded=%zu "
                       "overflow_dropped_frames=%llu trimmed_frames=%u underrun_callbacks=%u",
@@ -200,12 +205,15 @@ GbaApuAudioOutput::Metrics GbaApuAudioOutput::metrics(Owner owner) const {
   const auto& callback = *holder_->callback;
   return {stream_generation_,
           callback.ring.available_frames(),
-          callback.playback_underruns.load(std::memory_order_relaxed),
-          callback.underrun_frames.load(std::memory_order_relaxed),
+          callback.dropouts.callbacks.load(std::memory_order_relaxed),
+          callback.dropouts.frames.load(std::memory_order_relaxed),
           holder_->overflow_events,
           holder_->dropped_frames,
           callback.trim_events.load(std::memory_order_relaxed),
-          callback.trimmed_frames.load(std::memory_order_relaxed)};
+          callback.trimmed_frames.load(std::memory_order_relaxed),
+          callback.callback_count.load(std::memory_order_relaxed),
+          callback.max_callback_ns.load(std::memory_order_relaxed),
+          holder_->stream->getBufferSizeInFrames()};
 }
 
 bool GbaApuAudioOutput::stream_failed(Owner owner) const {

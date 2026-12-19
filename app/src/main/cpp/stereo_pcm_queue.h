@@ -104,3 +104,18 @@ class StereoPcmQueue {
   float read_phase_ = 0.0f;
   alignas(64) std::atomic<std::size_t> write_pos_{0};
 };
+
+// Shared between the real-time consumer and the off-thread metrics reader.
+// Only the callback writes counters and fills missing stereo samples.
+struct StereoDropouts {
+  std::atomic<std::uint32_t> callbacks{0};
+  std::atomic<std::uint32_t> frames{0};
+
+  void fill_missing(std::int16_t* stereo, std::size_t produced, std::size_t requested) {
+    if (produced >= requested) return;
+    const auto missing = requested - produced;
+    std::memset(stereo + produced * 2, 0, missing * 2 * sizeof(*stereo));
+    frames.fetch_add(static_cast<std::uint32_t>(missing), std::memory_order_relaxed);
+    callbacks.fetch_add(1, std::memory_order_relaxed);
+  }
+};

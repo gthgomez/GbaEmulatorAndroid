@@ -16,7 +16,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 
 /** Runs on the gameplay dispatcher. The viewport accepts a frame without waiting for Canvas. */
 internal class GameplayLoop(
@@ -41,9 +40,7 @@ internal class GameplayLoop(
     )
 
     suspend fun run(
-        title: String,
         generation: Int,
-        ignoreAbnormalStop: Boolean,
         controls: () -> Controls,
         keypad: GameplayKeypad,
         reportSaveError: (Throwable) -> Unit,
@@ -61,15 +58,31 @@ internal class GameplayLoop(
         var audioRetryAt = 0L
         var discardedNanos = 0L
         val started = System.nanoTime()
-        logger.startSession(title)
+        var lastFlush = started
+        var flushedAtFrame = 0
+        val meter = GameplayMeter(started)
+        val silence = SilentFrameClock()
+        var nextSnapshot = started + 500_000_000L
+        fun publish(ended: Boolean) {
+            val sound = audio.totals()
+            val snapshot = meter.snapshot(
+                System.nanoTime(), lastControls?.speed?.label ?: "unavailable",
+                lastControls?.audioMode?.name ?: "unavailable", discardedNanos, sound.current,
+                sound.underruns, sound.overflows, audio.framesWithoutStream,
+            )
+            GameplayTelemetry.latest = snapshot
+            SoakMonitor.record(snapshot, ended)
+        }
+        audio.beginMeasurement()
         try {
+            logger.startSession()
             while (currentCoroutineContext().isActive) {
                 val now = System.nanoTime()
                 val wake = pacer.onWake(now)
                 discardedNanos += wake.discardedNs
                 val current = controls()
-                val unlimited = current.speed == PlaybackSpeedController.PlaybackSpeed.Max
-                if (!unlimited && wake.slotsDue == 0) {
+                val maximum = current.speed == PlaybackSpeedController.PlaybackSpeed.Max
+                if (wake.slotsDue == 0) {
                     delay((pacer.nanosUntilNextSlot(now) + 999_999L) / 1_000_000L)
                     continue
                 }
@@ -81,73 +94,114 @@ internal class GameplayLoop(
                     )
                     lastControls = current
                 }
-                val wantAudio = !unlimited && current.audioMode != AudioPlaybackMode.Mute
+                val wantAudio = !maximum && current.audioMode != AudioPlaybackMode.Mute
                 if (!wantAudio) {
                     audio.stop()
+                    // A short mute or Max burst must not delay reopening until a previous retry deadline.
+                    audioRetryAt = now
                 } else if (now >= audioRetryAt) {
                     if (!audio.start()) Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
                     audioRetryAt = now + 1_000_000_000L
                 }
 
-                val count = if (unlimited) 1 else speed.stepsForWallSlots(wake.slotsDue)
-                repeat(count) {
+                val count = speed.stepsForWallSlots(wake.slotsDue)
+                val honored = if (maximum) 1 else minOf(wake.slotsDue,
+                    PlaybackSpeedController.MAX_CATCHUP_SLOTS_PER_ITERATION)
+                discardedNanos += (wake.slotsDue - honored) * EmulationFramePacer.GBA_FRAME_NS
+                for (index in 0 until count) {
+                    if (index != 0 && current != controls()) break
                     if (!currentCoroutineContext().isActive) return null
                     val stepStarted = System.nanoTime()
                     val result = session.stepGameplayFrame(keypad, video, pcm) ?: return null
                     val frame = result.frame
-                    val stepMillis = (System.nanoTime() - stepStarted) / 1_000_000.0
+                    val stepped = System.nanoTime()
+                    val stepMillis = (stepped - stepStarted) / 1_000_000.0
                     guestCycles += frame.schedulerCyclesDelta
-                    if (frame.status != GbaRuntimeBridge.RuntimeStatus.Ok ||
-                        frame.stopReason == GbaRuntimeBridge.StopReason.Unknown ||
-                        (frame.stopReason != GbaRuntimeBridge.StopReason.MaxSteps && !ignoreAbnormalStop)
-                    ) return frame
-                    if (!frame.frameComplete) return@repeat
+                    if (!frame.frameComplete) return frame
                     completed++
-                    if (wantAudio && result.audioBatchSize > 0) audio.enqueueBatch(pcm, result.audioBatchSize)
+                    meter.complete(stepped, stepped - stepStarted)
+                    val silentFrames = silence.advance(frame.schedulerCyclesDelta)
+                    if (wantAudio) {
+                        if (result.audioBatchSize > 0) audio.enqueueBatch(pcm, result.audioBatchSize)
+                        else if (frame.audioUnderruns == 0) {
+                            // Master-off and forced blank are legitimate silence. Keep device time moving.
+                            audio.enqueueBatch(silence.zeros, silentFrames * ApuAudioEngine.CHANNEL_COUNT)
+                        }
+                    }
                     if (frame.hasFreshVideo) {
-                        viewport.submit(generation, video)
+                        viewport.submit(generation, video, meter.presentation, keypad.sampledTransitionNanos)
                         fresh++
                     }
 
-                    val underruns = audio.playbackUnderruns
-                    logger.logFrame(
+                    if (stepped >= nextSnapshot) {
+                        publish(ended = false)
+                        nextSnapshot = stepped + 500_000_000L
+                    }
+                    val updateDue = completed == 1 || completed % 30 == 0
+                    val underruns = if (updateDue || logger.enabled) audio.playbackUnderruns else 0
+                    if (logger.enabled) logger.logFrame(
                         PlaytestDataLogger.FrameMetrics(
                             completed, stepMillis, frame.schedulerCyclesDelta, frame.executedSteps,
                             frame.renderedScanlines, frame.audioSamples, underruns, frame.audioUnderruns,
-                            frame.stateHash, frame.stopReason.name, "0x${frame.finalPc.toUInt().toString(16)}",
                         ),
                     )
-                    if (completed == 1 || completed % 30 == 0) {
+                    if (updateDue) {
                         val diagnostics = if (BuildConfig.DEBUG) session.getVideoDiagnostics() else null
                         report(Metrics(frame, completed, stepMillis, result.audioBatchSize / 2, underruns,
                             wake.behindSchedule, diagnostics))
                     }
                     if (completed == nextAudit) {
-                        val present = viewport.stats
+                        val present = meter.presentation.snapshot(System.nanoTime())
                         val sound = audio.metrics
                         Log.i(LOG_TAG, "gameplay completed=$completed fresh=$fresh posted=${present.posted} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
                             "guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
                             "discardedWallNanos=$discardedNanos audio=$sound unavailableAudioFrames=${audio.framesWithoutStream}")
-                        if (completed % 300 == 0) {
-                            withContext(Dispatchers.IO) { session.flushCartridgeSave() }.onFailure(reportSaveError)
-                        }
                         nextAudit = if (nextAudit == 60) 300 else nextAudit + 300
                     }
+                    if (completed - flushedAtFrame >= 300 || stepped - lastFlush >= 5_000_000_000L) {
+                        withContext(Dispatchers.IO) { session.flushCartridgeSave() }.onFailure(reportSaveError)
+                        flushedAtFrame = completed
+                        lastFlush = stepped
+                    }
                 }
-                if (unlimited) yield()
             }
         } finally {
-            session.releaseGameplayKeypad(keypad)
-            audio.stop()
-            logger.close()
-            withContext(NonCancellable + Dispatchers.IO) { session.notifyEmulationPaused() }
-                .onFailure(reportSaveError)
+            try {
+                try {
+                    session.releaseGameplayKeypad(keypad)
+                    publish(ended = true)
+                } finally {
+                    audio.stop()
+                }
+            } finally {
+                try {
+                    logger.close()
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { session.notifyEmulationPaused() }
+                        .onFailure(reportSaveError)
+                }
+            }
         }
         return null
     }
 
     private companion object {
         const val LOG_TAG = "FlowframeEmu"
+    }
+}
+
+/** Convert nominal guest cycles into silent stereo frames without rounding up every video frame. */
+internal class SilentFrameClock {
+    val zeros = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
+    private var remainder = 0L
+    fun advance(cycles: Long): Int {
+        val total = remainder + cycles
+        remainder = total % CYCLES_PER_SAMPLE
+        return (total / CYCLES_PER_SAMPLE).coerceIn(0, zeros.size.toLong() / ApuAudioEngine.CHANNEL_COUNT).toInt()
+    }
+
+    private companion object {
+        const val CYCLES_PER_SAMPLE = 16_777_216L / ApuAudioEngine.SAMPLE_RATE_HZ
     }
 }

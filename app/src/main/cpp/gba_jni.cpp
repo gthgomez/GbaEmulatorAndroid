@@ -254,6 +254,8 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSeedDemoEnvironment(JNIEnv*, 
     return runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument);
   }
   runtime->session().apu().write_soundcnt_x(0x0080);
+  // Route the demo square wave to the right output. Both mixers reset muted.
+  runtime->session().apu().write_soundcnt_l(0x0177);
   runtime->session().apu().configure_square_channel(0, 2, 8, 4);
   [[maybe_unused]] const auto audio_seed = runtime->session().apu().tick(
       gba::core::Apu::kCpuCyclesPerAudioSample * 3U);
@@ -443,7 +445,7 @@ Java_com_gba_emulator_shell_ApuAudioEngine_nativePlaybackUnderruns(JNIEnv*, jobj
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_gba_emulator_shell_ApuAudioEngine_nativeMetrics(JNIEnv* env, jobject, jlong owner) {
-  constexpr jsize kFields = 8;
+  constexpr jsize kFields = 11;
   jlongArray result = env->NewLongArray(kFields);
   if (result == nullptr) {
     return nullptr;
@@ -453,7 +455,9 @@ Java_com_gba_emulator_shell_ApuAudioEngine_nativeMetrics(JNIEnv* env, jobject, j
       static_cast<jlong>(stats.stream), static_cast<jlong>(stats.queued_frames),
       static_cast<jlong>(stats.underrun_callbacks), static_cast<jlong>(stats.underrun_frames),
       static_cast<jlong>(stats.overflow_events), static_cast<jlong>(stats.dropped_frames),
-      static_cast<jlong>(stats.trim_events), static_cast<jlong>(stats.trimmed_frames)};
+      static_cast<jlong>(stats.trim_events), static_cast<jlong>(stats.trimmed_frames),
+      static_cast<jlong>(stats.callback_count), static_cast<jlong>(stats.max_callback_ns),
+      static_cast<jlong>(stats.buffer_frames)};
   env->SetLongArrayRegion(result, 0, kFields, values);
   return result;
 }

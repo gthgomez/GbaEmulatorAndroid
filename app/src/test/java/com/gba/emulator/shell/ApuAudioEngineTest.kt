@@ -36,6 +36,9 @@ class ApuAudioEngineTest {
         var failed = false
         var canStart = true
 
+        var counters: ApuAudioEngine.Metrics? = null
+        override fun metrics() = counters
+
         override fun streamFailed() = failed
 
         override fun startStream(steadyMusic: Boolean, rate: Float): Boolean {
@@ -204,5 +207,29 @@ class ApuAudioEngineTest {
         } catch (expected: IllegalArgumentException) {
             // expected
         }
+    }
+
+    @Test
+    fun duplicateStartAndReopenKeepOneStreamAndCumulativeDropouts() {
+        val driver = FakeDriver()
+        val engine = ApuAudioEngine(driver)
+        engine.beginMeasurement()
+        assertTrue(engine.start())
+        assertTrue(engine.start())
+        assertEquals(1, driver.startCalls.get())
+        driver.counters = ApuAudioEngine.Metrics(1, 0, 3, 600, 2, 14, 0, 0)
+        driver.failed = true
+        assertTrue(engine.start())
+        assertEquals(2, driver.startCalls.get())
+        assertEquals(1, driver.stopCalls.get())
+        driver.counters = ApuAudioEngine.Metrics(2, 1, 1, 12, 0, 0, 0, 0)
+        assertEquals(4L, engine.totals().underruns)
+        assertEquals(2L, engine.totals().overflows)
+        engine.stop()
+        engine.stop()
+        assertEquals(2, driver.stopCalls.get())
+        assertEquals(4L, engine.totals().underruns)
+        engine.beginMeasurement()
+        assertEquals(0L, engine.totals().underruns)
     }
 }

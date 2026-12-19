@@ -1,7 +1,7 @@
 package com.gba.emulator.shell.ui
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.view.SurfaceHolder
@@ -42,38 +42,51 @@ enum class PresentResult {
  * caching issues with per-frame RGB565 uploads.
  */
 class GameViewportSurfaceController {
-    data class PresentationStats(val posted: Long = 0, val unavailable: Long = 0, val failed: Long = 0)
+    @Volatile var integerScale = false
+    @Volatile var lcdFilter = false
 
-    private data class Frame(val generation: Int, val pixels: ShortArray)
+    private data class Frame(
+        val generation: Int,
+        val pixels: ShortArray,
+        val meter: PresentationMeter,
+        val input: Long?,
+    )
 
     // At most one buffer is pending, one is being drawn and one is being copied.
     private val free = ArrayBlockingQueue<ShortArray>(3).apply {
         repeat(3) { add(ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)) }
     }
-    private val frames = Channel<Frame>(Channel.CONFLATED, onUndeliveredElement = { free.add(it.pixels) })
+    private val frames = Channel<Frame>(Channel.CONFLATED, onUndeliveredElement = {
+        it.meter.skip()
+        free.add(it.pixels)
+    })
     private val presentedGeneration = MutableStateFlow<Int?>(null)
     val lastPresentedGeneration = presentedGeneration.asStateFlow()
 
     @Volatile private var activeGeneration = 0
-    @Volatile var stats = PresentationStats()
-        private set
 
     fun invalidate(generation: Int) {
         activeGeneration = generation
         presentedGeneration.value = null
     }
 
-    fun submit(generation: Int, pixels: ShortArray) {
-        if (generation != activeGeneration) return
-        val target = free.poll() ?: return
+    internal fun submit(generation: Int, pixels: ShortArray, meter: PresentationMeter, input: Long?) {
+        if (generation != activeGeneration) return meter.skip()
+        val target = free.poll() ?: return meter.skip()
         pixels.copyInto(target)
-        if (frames.trySend(Frame(generation, target)).isFailure) free.add(target)
+        if (frames.trySend(Frame(generation, target, meter, input)).isFailure) {
+            meter.skip()
+            free.add(target)
+        }
     }
 
     suspend fun presentFrames() {
         for (frame in frames) {
             try {
-                if (frame.generation != activeGeneration) continue
+                if (frame.generation != activeGeneration) {
+                    frame.meter.skip()
+                    continue
+                }
                 val result = try {
                     presentOnSurface(prepareBitmap(frame.pixels), frame.generation)
                 } catch (_: IllegalStateException) {
@@ -81,13 +94,9 @@ class GameViewportSurfaceController {
                 } catch (_: IllegalArgumentException) {
                     PresentResult.LockFailed
                 }
-                stats = when (result) {
-                    PresentResult.Posted -> {
-                        if (activeGeneration == frame.generation) presentedGeneration.value = frame.generation
-                        stats.copy(posted = stats.posted + 1)
-                    }
-                    PresentResult.LockFailed -> stats.copy(failed = stats.failed + 1)
-                    else -> stats.copy(unavailable = stats.unavailable + 1)
+                frame.meter.record(result, System.nanoTime(), frame.input, lastLockCanvasNanos, lastPresentNanos)
+                if (result == PresentResult.Posted && activeGeneration == frame.generation) {
+                    presentedGeneration.value = frame.generation
                 }
             } finally {
                 free.add(frame.pixels)
@@ -104,7 +113,9 @@ class GameViewportSurfaceController {
         GbaRuntimeBridge.SCREEN_HEIGHT,
         Bitmap.Config.RGB_565,
     )
-    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val paint = Paint().apply { isFilterBitmap = false }
+    private val lcdPaint = Paint().apply { color = 0x30000000 }
+    private val scanlines = FloatArray(GbaRuntimeBridge.SCREEN_HEIGHT * 4)
     private val srcRect = Rect(0, 0, GbaRuntimeBridge.SCREEN_WIDTH, GbaRuntimeBridge.SCREEN_HEIGHT)
     private val dstRect = Rect()
 
@@ -189,16 +200,26 @@ class GameViewportSurfaceController {
             if (viewWidth <= 0 || viewHeight <= 0) {
                 return PresentResult.InvalidDimensions
             }
-            val scale = minOf(
-                viewWidth.toFloat() / GbaRuntimeBridge.SCREEN_WIDTH,
-                viewHeight.toFloat() / GbaRuntimeBridge.SCREEN_HEIGHT,
-            )
+            val scale = viewportScale(viewWidth, viewHeight, integerScale)
             val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).toInt()
             val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).toInt()
             val left = (viewWidth - drawnWidth) / 2
             val top = (viewHeight - drawnHeight) / 2
             dstRect.set(left, top, left + drawnWidth, top + drawnHeight)
+            // Clear letterboxes on every acquired buffer, including after resize.
+            if (drawnWidth != viewWidth || drawnHeight != viewHeight) canvas.drawColor(Color.BLACK)
             canvas.drawBitmap(frameBitmap, srcRect, dstRect, paint)
+            if (lcdFilter && scale >= 2f) {
+                lcdPaint.strokeWidth = (scale * 0.25f).coerceAtLeast(1f)
+                repeat(GbaRuntimeBridge.SCREEN_HEIGHT) { row ->
+                    val y = top + (row + 1) * scale - lcdPaint.strokeWidth / 2
+                    scanlines[row * 4] = left.toFloat()
+                    scanlines[row * 4 + 1] = y
+                    scanlines[row * 4 + 2] = (left + drawnWidth).toFloat()
+                    scanlines[row * 4 + 3] = y
+                }
+                canvas.drawLines(scanlines, lcdPaint)
+            }
         } finally {
             holder.unlockCanvasAndPost(canvas)
             lastPresentNanos = System.nanoTime() - presentStartNanos
@@ -224,4 +245,13 @@ fun GameViewportSurface(
             }
         },
     )
+}
+
+
+internal fun viewportScale(width: Int, height: Int, integer: Boolean): Float {
+    val fit = minOf(
+        width.toFloat() / GbaRuntimeBridge.SCREEN_WIDTH,
+        height.toFloat() / GbaRuntimeBridge.SCREEN_HEIGHT,
+    )
+    return if (integer && fit >= 1f) fit.toInt().toFloat() else fit
 }

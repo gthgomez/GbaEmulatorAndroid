@@ -36,12 +36,40 @@ class ApuAudioEngine internal constructor(
         val droppedFrames: Long,
         val trimEvents: Long,
         val trimmedFrames: Long,
+        val callbackCount: Long = 0,
+        val maxCallbackNanos: Long = 0,
+        val bufferFrames: Long = 0,
     )
 
     private val lock = Any()
     private val owner = nextOwner.incrementAndGet()
     private var running = false
     private var unavailableFrames = 0L
+    private var retiredUnderruns = 0L
+    private var retiredOverflows = 0L
+
+    internal fun beginMeasurement() = synchronized(lock) {
+        retiredUnderruns = 0L
+        retiredOverflows = 0L
+        unavailableFrames = 0L
+    }
+
+    internal data class Totals(val current: Metrics?, val underruns: Long, val overflows: Long)
+
+    internal fun totals(): Totals = synchronized(lock) {
+        val live = if (running) activeDriver().metrics() else null
+        Totals(live, retiredUnderruns + (live?.underrunCallbacks ?: 0L),
+            retiredOverflows + (live?.overflowEvents ?: 0L))
+    }
+
+    private fun retireStream() {
+        activeDriver().metrics()?.let {
+            retiredUnderruns += it.underrunCallbacks
+            retiredOverflows += it.overflowEvents
+        }
+        activeDriver().stopStream()
+        running = false
+    }
 
     // Pass settings to native before start so the first callback uses them.
     private var steadyMusicEnabled = false
@@ -57,7 +85,7 @@ class ApuAudioEngine internal constructor(
         override fun playbackUnderruns(): Int = nativePlaybackUnderruns(owner)
         override fun metrics(): Metrics {
             val v = nativeMetrics(owner)
-            return Metrics(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+            return Metrics(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10])
         }
         override fun setSteadyMusicEnabled(enabled: Boolean) = nativeSetSteadyMusicEnabled(owner, enabled)
         override fun setPlaybackRateMultiplier(multiplier: Float) =
@@ -70,7 +98,7 @@ class ApuAudioEngine internal constructor(
         if (running && !activeDriver().streamFailed()) {
             true
         } else {
-            if (running) activeDriver().stopStream()
+            if (running) retireStream()
             running = activeDriver().startStream(steadyMusicEnabled, rateMultiplier)
             running
         }
@@ -81,8 +109,7 @@ class ApuAudioEngine internal constructor(
             if (!running) {
                 return@synchronized
             }
-            activeDriver().stopStream()
-            running = false
+            retireStream()
         }
     }
 

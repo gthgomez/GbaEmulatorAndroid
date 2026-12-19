@@ -1,0 +1,125 @@
+package com.gba.emulator.shell;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
+
+/** Linux HotSpot control. Android's ART, Oboe and SurfaceView still require installed tests. */
+final class GbaRuntimeBridge {
+    private static native long nativeCreate();
+    private static native void nativeDestroy(long handle);
+    private static native int nativeLoadRom(long handle, byte[] bytes);
+    private static native int nativeSeedDemoEnvironment(long handle);
+    private static native int nativeSetButtonMask(long handle, int mask);
+    private static native long[] nativeStepFrame(long handle, int budget);
+    private static native int nativePixel(long handle, int x, int y);
+    private static native void nativeCopyFramebuffer(long handle, short[] output);
+    private static native int nativeDrainAudioBatch(long handle, short[] output);
+    private static native long nativeSessionStateHash(long handle);
+    private static native String nativeEngineIdentity();
+
+    private static void require(boolean test, String message) {
+        if (!test) throw new AssertionError(message);
+    }
+
+    private static String stats(long[] values) {
+        long cold = values[0];
+        long[] warm = Arrays.copyOfRange(values, 10, values.length);
+        Arrays.sort(warm);
+        return "cold/p50/p95/p99 ns=" + cold + "/" + warm[warm.length / 2] +
+            "/" + warm[warm.length * 95 / 100] + "/" + warm[warm.length * 99 / 100];
+    }
+
+    private static byte[] fixture() {
+        ByteBuffer rom = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
+        // SyntheticRom.build12ByteTestRom
+        while (rom.remaining() > 4) rom.putInt(0xe2800001);
+        rom.putInt(0xeafffffb);
+        return rom.array();
+    }
+
+    private static void boundedStart() {
+        long handle = nativeCreate();
+        require(handle != 0, "create");
+        try {
+            require(nativeLoadRom(handle, fixture()) == 0, "load");
+            require(nativeSetButtonMask(handle, 9) == 0, "buttons");
+            require(nativeSeedDemoEnvironment(handle) == 0, "seed");
+            long[] partial = nativeStepFrame(handle, 3);
+            require(partial[1] == 3 && partial[2] == 0, "bounded");
+            long[] frame = nativeStepFrame(handle, 2_000_000);
+            short[] samples = new short[4096];
+            int n = nativeDrainAudioBatch(handle, samples);
+            require(frame[2] == 160 && frame[3] * 2 == n, "complete");
+            boolean audible = false;
+            for (int i = 0; i < n; i += 2) {
+                require(samples[i] == 0, "left");
+                audible |= samples[i + 1] != 0;
+            }
+            require(audible, "right");
+            require(nativeStepFrame(handle, 1)[4] == 1, "empty batch");
+            short[] image = new short[240 * 160];
+            nativeCopyFramebuffer(handle, image);
+            for (short v : image) require((v & 65535) == 0xa464, "backdrop");
+        } finally {
+            nativeDestroy(handle);
+        }
+    }
+
+    private static long replay(boolean seed, int count) {
+        long[] step = new long[count], video = new long[count], sound = new long[count];
+        short[] pixels = new short[240 * 160], audio = new short[4096];
+        long handle = nativeCreate();
+        require(handle != 0, "create");
+        try {
+            require(nativeLoadRom(handle, fixture()) == 0, "load");
+            if (seed) require(nativeSeedDemoEnvironment(handle) == 0, "seed");
+            long hash = 1, samples = 0, cycles = 0;
+            boolean tone = false;
+            for (int i = 0; i < count; i++) {
+                require(nativeSetButtonMask(handle, i % 4) == 0, "buttons");
+                long start = System.nanoTime();
+                long[] frame = nativeStepFrame(handle, 2_000_000);
+                long stepped = System.nanoTime();
+                nativeCopyFramebuffer(handle, pixels);
+                long copied = System.nanoTime();
+                int n = nativeDrainAudioBatch(handle, audio);
+                long done = System.nanoTime();
+                step[i] = stepped - start;
+                video[i] = copied - stepped;
+                sound[i] = done - copied;
+                require(frame.length == 11 && frame[0] == 0 && frame[6] == 0 && frame[10] == 1, "step");
+                require(frame[2] == 160 && n == frame[3] * 2, "frame contracts");
+                if (seed) {
+                    require(nativePixel(handle, 239, 159) == 0x1234, "bottom right");
+                    for (short pixel : pixels) require((pixel & 65535) == 0xa464, "RGB565");
+                    if (i == 0) require(nativeDrainAudioBatch(handle, new short[1]) == -1, "short PCM");
+                }
+                cycles += frame[9];
+                samples += n / 2;
+                hash = hash * 31 + Arrays.hashCode(pixels);
+                for (int j = 0; j < n; j++) {
+                    if (j % 2 == 0) require(audio[j] == 0, "left channel leaked");
+                    tone |= audio[j] != 0;
+                    hash = hash * 31 + audio[j];
+                }
+            }
+            require(tone == seed, "tone / silence");
+            if (seed) require(Math.abs(samples - cycles / 512) <= 4, "32768 Hz");
+            hash = hash * 31 + nativeSessionStateHash(handle);
+            System.out.printf("seed=%s frames=%d samples=%d cycles=%d digest=%016x step %s pixels %s PCM %s%n",
+                seed, count, samples, cycles, hash, stats(step), stats(video), stats(sound));
+            return hash;
+        } finally {
+            nativeDestroy(handle);
+        }
+    }
+
+    public static void main(String[] args) {
+        System.loadLibrary("bridge");
+        System.out.println(nativeEngineIdentity());
+        boundedStart();
+        require(replay(true, 180) == replay(true, 180), "divergent replay");
+        require(replay(false, 30) == replay(false, 30), "divergent silence control");
+    }
+}

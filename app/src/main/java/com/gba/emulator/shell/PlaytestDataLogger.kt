@@ -4,15 +4,13 @@ import android.content.Context
 import android.provider.Settings
 import android.util.Log
 import java.io.File
-import java.io.FileWriter
 import java.io.IOException
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
-/**
- * Automatically logs frame-by-frame playtest data to a CSV file in [Context.getCacheDir].
- * Writes are offloaded to a background thread to prevent introducing UI render stutter.
- */
+/** Optional local developer CSV. Never included in a shareable report. */
 class PlaytestDataLogger(private val context: Context) {
     data class FrameMetrics(
         val frameIndex: Int,
@@ -23,110 +21,78 @@ class PlaytestDataLogger(private val context: Context) {
         val audioSamples: Int,
         val playbackUnderruns: Int,
         val coreUnderruns: Int,
-        val stateHash: Long,
-        val stopReason: String,
-        val finalPc: String
     )
 
-    private val queue = ConcurrentLinkedQueue<FrameMetrics>()
-    private val executor = Executors.newSingleThreadExecutor()
-    private var sessionFile: File? = null
-    private var sessionActive = false
+    private var batch = ArrayList<FrameMetrics>()
+    // Accessed only on the shared writer, serializing creation, retention and appends across resumes.
+    private var file: File? = null
+    @Volatile var enabled = false
+        private set
 
-    fun startSession(romTitle: String) {
-        sessionActive = Settings.Global.getInt(
-            context.contentResolver,
-            SETTINGS_KEY_PLAYTEST_LOGGING,
-            0,
-        ) != 0
-        if (!sessionActive) {
-            return
-        }
-        executor.execute {
-            val safeTitle = romTitle.replace(Regex("[^A-Za-z0-9_-]"), "_")
-            val timestamp = System.currentTimeMillis()
-            val fileName = "playtest_${safeTitle}_${timestamp}.csv"
-            val file = File(context.cacheDir, fileName)
-            sessionFile = file
-            try {
-                FileWriter(file).use { writer ->
-                    writer.write("frame_index,frame_ms,cycles_delta,executed_steps,rendered_scanlines,audio_samples,playback_underruns,core_underruns,state_hash,stop_reason,final_pc\n")
-                }
-                Log.i("PlaytestDataLogger", "Started logging playtest metrics to ${file.absolutePath}")
-            } catch (e: IOException) {
-                Log.e("PlaytestDataLogger", "Failed to initialize CSV log file", e)
-            }
+    fun startSession() {
+        enabled = try {
+            Settings.Global.getInt(context.contentResolver, "gba_playtest_logging", 0) != 0
+        } catch (_: SecurityException) {
+            false
         }
     }
 
     fun logFrame(metrics: FrameMetrics) {
-        if (!sessionActive) {
-            return
-        }
-        queue.add(metrics)
-        if (queue.size >= FLUSH_THRESHOLD) {
-            flush()
-        }
+        if (!enabled) return
+        batch.add(metrics)
+        if (batch.size >= 300) flush()
     }
 
-    fun flush() {
-        val file = sessionFile ?: return
-        val batch = mutableListOf<FrameMetrics>()
-        while (true) {
-            val item = queue.poll() ?: break
-            batch.add(item)
-        }
+    private fun flush() {
         if (batch.isEmpty()) return
-
-        executor.execute {
-            try {
-                FileWriter(file, true).use { writer ->
-                    for (m in batch) {
-                        writer.write(
-                            "${m.frameIndex}," +
-                            "${"%.3f".format(m.frameMs)}," +
-                            "${m.cyclesDelta}," +
-                            "${m.executedSteps}," +
-                            "${m.renderedScanlines}," +
-                            "${m.audioSamples}," +
-                            "${m.playbackUnderruns}," +
-                            "${m.coreUnderruns}," +
-                            "0x${m.stateHash.toULong().toString(16)}," +
-                            "${m.stopReason}," +
-                            "${m.finalPc}\n"
-                        )
+        val rows = batch
+        batch = ArrayList()
+        try {
+            writer.execute {
+                try {
+                    val trace = file ?: newTrace().also { file = it }
+                    val csv = buildString {
+                        for (m in rows) with(m) {
+                            appendLine("$frameIndex,$frameMs,$cyclesDelta,$executedSteps,$renderedScanlines," +
+                                "$audioSamples,$playbackUnderruns,$coreUnderruns")
+                        }
                     }
+                    // All fields are ASCII. Never block gameplay waiting for a full queue or storage.
+                    if (trace.length() + csv.length <= MAX_BYTES) trace.appendText(csv)
+                    else enabled = false
+                } catch (_: IOException) {
+                    enabled = false
+                    Log.w(TAG, "Local trace stopped after a storage error")
                 }
-            } catch (e: IOException) {
-                Log.e("PlaytestDataLogger", "Failed to write batch to CSV log file", e)
             }
+        } catch (_: RejectedExecutionException) {
+            enabled = false
+            Log.w(TAG, "Local trace stopped because the writer fell behind")
         }
     }
 
-    fun stopSession() {
-        if (!sessionActive) {
-            return
+    private fun newTrace(): File {
+        val dir = File(context.cacheDir, "frame-traces")
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Trace storage unavailable")
+        val old = dir.listFiles { f -> f.name.startsWith("frames-") && f.extension == "csv" }
+            ?: throw IOException("Trace directory unreadable")
+        old.sortedByDescending { it.lastModified() }.drop(1).forEach {
+            if (!it.delete()) throw IOException("Trace rotation failed")
         }
-        sessionActive = false
-        flush()
-        executor.execute {
-            Log.i("PlaytestDataLogger", "Stopped playtest logging. File saved: ${sessionFile?.absolutePath}")
-            sessionFile = null
+        return File.createTempFile("frames-", ".csv", dir).apply {
+            writeText("frame_index,frame_ms,cycles_delta,executed_steps,rendered_scanlines," +
+                "audio_samples,playback_underruns,core_underruns\n")
         }
     }
 
     fun close() {
-        stopSession()
-        executor.shutdown()
+        enabled = false
+        flush()
     }
 
-    companion object {
-        private const val FLUSH_THRESHOLD = 300 // Flush batch every ~5 seconds of 60fps play
-
-        /**
-         * Runtime gate read at session start: `adb shell settings put global
-         * gba_playtest_logging 1` enables per-frame CSV logging (off by default).
-         */
-        private const val SETTINGS_KEY_PLAYTEST_LOGGING = "gba_playtest_logging"
+    private companion object {
+        const val TAG = "PlaytestDataLogger"
+        const val MAX_BYTES = 8L * 1024 * 1024
+        val writer = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, ArrayBlockingQueue(2))
     }
 }

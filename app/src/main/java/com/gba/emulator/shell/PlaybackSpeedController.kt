@@ -2,7 +2,7 @@ package com.gba.emulator.shell
 
 /**
  * Fast-forward speed selection for gameplay. [stepsForWallSlots] maps pacer slots to emulated
- * frame steps; [Max] runs a tight loop capped by [MAX_STEPS_PER_WALL_TICK].
+ * frame steps; [Max] runs a muted burst capped by [MAX_STEPS_PER_WALL_TICK].
  */
 class PlaybackSpeedController(
     initialSpeed: PlaybackSpeed = PlaybackSpeed.One,
@@ -59,7 +59,7 @@ class PlaybackSpeedController(
     }
 
     companion object {
-        const val MAX_STEPS_PER_WALL_TICK = 120
+        const val MAX_STEPS_PER_WALL_TICK = 8
 
         /**
          * Upper bound on pacer slots honored per frame-loop iteration: a slow loop re-syncs

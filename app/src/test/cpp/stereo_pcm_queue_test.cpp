@@ -65,6 +65,30 @@ void test_fractional_rate_and_latency_limit() {
          "only the consumer discards old samples to limit latency");
 }
 
+void test_callback_starvation() {
+  StereoPcmQueue<8> queue;
+  StereoDropouts gaps;
+  constexpr std::array<std::int16_t, 8> input{1, -1, 2, -2, 3, -3, 4, -4};
+  auto output = input;
+  auto consume = [&] {
+    auto result = queue.dequeue(output.data(), 4);
+    gaps.fill_missing(output.data(), result.frames, 4);
+  };
+  consume();
+  expect(gaps.callbacks == 1 && gaps.frames == 4 && output == std::array<std::int16_t, 8>{},
+         "complete dropout fills both channels and counts exactly one callback");
+  expect(queue.enqueue(input.data(), 2) == 2, "partial recovery");
+  output.fill(0x7FFF);
+  consume();
+  expect(gaps.callbacks == 2 && gaps.frames == 6 &&
+             output == std::array<std::int16_t, 8>{1, -1, 2, -2, 0, 0, 0, 0},
+         "partial dropout preserves existing stereo samples and clears the tail");
+  expect(queue.enqueue(input.data(), 4) == 4, "full recovery");
+  consume();
+  expect(gaps.callbacks == 2 && gaps.frames == 6 && output == input,
+         "normal output resumes and gap counters stop increasing");
+}
+
 void test_concurrent_stereo_order() {
   StereoPcmQueue<32> queue;
   constexpr int frame_count = 100'000;
@@ -113,5 +137,6 @@ int main() {
   test_accelerated_starvation();
   test_fractional_rate_and_latency_limit();
   test_concurrent_stereo_order();
+  test_callback_starvation();
   std::cout << "Stereo PCM queue tests passed\n";
 }
