@@ -52,7 +52,10 @@ class GameplayDocumentTest {
         var valid: Uri? = null
         var rotated = false
         try {
-            valid = createDownload(validName, bitmapRom())
+            // Give every run a distinct save identity without changing the guest or its header.
+            valid = createDownload(validName, bitmapRom().apply {
+                fileTag.toByteArray().copyInto(this, size - fileTag.length)
+            })
             launchApp()
             chooseDocument(invalidName)
             val invalidMessage = context.getString(R.string.status_rom_load_failed, RomValidator.ValidationError.TooSmall.message)
@@ -195,6 +198,24 @@ class GameplayDocumentTest {
                 requirePresentedBars(landscape = true, first = Color.MAGENTA)
             }
             requirePresentedBars(landscape = true)
+
+            // Save a visible change that cannot come from booting the cartridge again.
+            gamepadKey(KeyEvent.KEYCODE_BUTTON_A)
+            requirePresentedBars(landscape = true, first = Color.GREEN)
+            click("Pause before reopening") { it.contentDescription?.toString() == "Pause game" }
+            click("Return after checkpoint") { it.text?.toString() == "Return to library" }
+            requireNode("active session") { it.text?.toString()?.startsWith("Resume ·") == true }
+            // New Activity and ViewModel in this instrumentation process, not a process kill.
+            instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            click("Continue most recent game") { it.text?.toString() == "Continue · video-$fileTag" }
+            requireNode("automatic checkpoint") { it.text?.toString() == "Resume checkpoint?" }
+            assertTrue("Back did not reach the checkpoint prompt",
+                automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+            click("Retry from library") { it.text?.toString()?.startsWith("Resume ·") == true }
+            requireNode("checkpoint after dismissing the first offer") { it.text?.toString() == "Resume checkpoint?" }
+            click("Restore checkpoint") { it.text?.toString() == "Resume" }
+            requirePresentedBars(landscape = true, first = Color.GREEN)
         } finally {
             if (rotated) automation.setRotation(priorRotation)
             context.contentResolver.delete(invalid, null, null)

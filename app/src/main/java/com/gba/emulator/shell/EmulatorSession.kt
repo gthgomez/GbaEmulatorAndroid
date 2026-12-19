@@ -54,6 +54,9 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     private val engine by lazy { GbaRuntimeBridge.nativeEngineIdentity().substringBefore(' ') }
     private val rewind = RewindHistory()
+    // Keep the launch decision in the session. Dismissing a dialog or recreating
+    // the activity cannot choose the cartridge on the player's behalf.
+    private var atCartridgeStart = false
     private var checkpointDue = false
     private var checkpointGeneration: String? = null
     private var checkpointReadable = true
@@ -186,6 +189,10 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         }
         flushCartridgeSaveLocked()
         slots.write(sha, engine, slot, archive(rom, slot), expected)
+    }
+
+    internal fun pendingCheckpoint(): String? = synchronized(lock) {
+        if (atCartridgeStart && hasCheckpoint()) lastLoadedRom?.sha256 else null
     }
 
     internal fun hasCheckpoint(): Boolean = synchronized(lock) {
@@ -328,6 +335,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             }
             checkpointReadable = checkpoint.isSuccess
             checkpointGeneration = checkpoint.getOrNull()
+            atCartridgeStart = true
             checkpointDue = false
             rewind.configure(false)
             if (handle != 0L) GbaRuntimeBridge.nativeDestroy(handle)
@@ -382,6 +390,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     private fun stepLocked(maxInstructionSteps: Int): GbaRuntimeBridge.FrameResult {
         failedFrame?.let { return it }
+        atCartridgeStart = false
         return GbaRuntimeBridge.stepFrame(handle, maxInstructionSteps).also { frame ->
             if (!frame.frameComplete) {
                 failedFrame = frame
@@ -485,6 +494,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             return GbaRuntimeBridge.loadSaveState(handle, stateBytes).also {
                 if (it == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
                     failedFrame = null
+                    atCartridgeStart = false
                     checkpointDue = true
                 }
             }

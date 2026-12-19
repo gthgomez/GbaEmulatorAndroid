@@ -177,11 +177,20 @@ class NativeRuntimeTest {
             assertArrayEquals(advanced, reopened.encodeSaveState()!!.bytes)
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
             reopened.notifyEmulationPaused().getOrThrow()
+            assertNull(reopened.pendingCheckpoint()) // Already playing, not a cold launch.
             val cold = EmulatorSession(store)
             try {
                 assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, cold.loadRom(first))
                 assertTrue(cold.hasCheckpoint())
+                val checkpoint = slot.resolveSibling("Resume")
+                val beforePause = checkpoint.readBytes()
+                assertEquals(first.sha256, cold.pendingCheckpoint())
+                cold.notifyEmulationPaused().getOrThrow()
+                assertArrayEquals(beforePause, checkpoint.readBytes())
+                assertThrows(IOException::class.java) { cold.resumeCheckpoint(other.sha256) }
+                assertEquals(first.sha256, cold.pendingCheckpoint())
                 cold.resumeCheckpoint(first.sha256)
+                assertNull(cold.pendingCheckpoint())
                 assertArrayEquals(advanced, cold.encodeSaveState()!!.bytes)
             } finally {
                 cold.destroy().getOrThrow()
