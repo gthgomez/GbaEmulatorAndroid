@@ -9,8 +9,14 @@ on:
       operation:
         description: Build both engine variants or replay a recorded pair
         type: choice
-        options: [build, replay]
+        options: [build, replay, delivery]
         default: build
+      tag:
+        description: Development prerelease tag (delivery only)
+        required: false
+      seed_sha256:
+        description: Signed previous APK checksum (delivery only)
+        required: false
       run_id:
         description: Source CI run containing the packaged APKs
         required: false
@@ -33,7 +39,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    if: inputs.operation != 'replay'
+    if: github.event_name != 'workflow_dispatch' || inputs.operation == 'build'
     name: Build + unit tests
     runs-on: ubuntu-latest
     strategy:
@@ -43,7 +49,7 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: e8846931e587f5fc222eabd3d8f7bac0890f3837
+            engine_revision: 41eb3817733dda78e1453c81480f3c638ea1b9c8
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -129,6 +135,7 @@ jobs:
             qualification=locked
           fi
           python3 tools/android_apk_qualification.py "$app_apk" "$core_revision" "$qualification" "$lock_revision"
+          python3 tools/verify-jni.py "$app_apk"
           aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
           "$aapt" dump badging "$app_apk" > "$RUNNER_TEMP/package.txt"
           grep -F "package: name='com.gba.emulator.shell.debug' versionCode='$GBA_VERSION_CODE'" "$RUNNER_TEMP/package.txt"
@@ -221,7 +228,7 @@ jobs:
           retention-days: 7
 
   audio-queue:
-    if: inputs.operation != 'replay'
+    if: github.event_name != 'workflow_dispatch' || inputs.operation == 'build'
     name: Native audio queue (${{ matrix.sanitizer }})
     runs-on: ubuntu-24.04
     strategy:
@@ -240,7 +247,7 @@ jobs:
           "$RUNNER_TEMP/stereo-pcm-queue"
 
   replay-packages:
-    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'replay'
+    if: github.event_name == 'workflow_dispatch' && inputs.operation != 'build'
     name: Replay a previously packaged APK pair
     permissions:
       contents: read
@@ -250,13 +257,45 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Validate replay source and expected hashes
+        env:
+          OPERATION: ${{ inputs.operation }}
+          RUN: ${{ inputs.run_id }}
+          ARTIFACT: ${{ inputs.artifact_id }}
+          TAG: ${{ inputs.tag }}
+          SEED: ${{ inputs.seed_sha256 }}
+          APP: ${{ inputs.app_sha256 }}
+          TEST: ${{ inputs.test_sha256 }}
+        run: |
+          [[ "$APP" =~ ^[0-9a-f]{64}$ && "$TEST" =~ ^[0-9a-f]{64}$ ]]
+          if [[ "$OPERATION" == replay ]]; then
+            [[ "$RUN" =~ ^[0-9]+$ && "$ARTIFACT" =~ ^[0-9]+$ ]]
+          else
+            [[ "$OPERATION" == delivery && "$TAG" =~ ^dev-[0-9]+-[0-9a-f]{7,40}$ && "$SEED" =~ ^[0-9a-f]{64}$ ]]
+          fi
       - uses: actions/download-artifact@v4
+        if: inputs.operation == 'replay'
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.run_id }}
           artifact-ids: ${{ inputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/replay-source
+      - name: Check published development pair and previous signed version
+        if: inputs.operation == 'delivery'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SEED: ${{ inputs.seed_sha256 }}
+        run: |
+          gh release download "$TAG" -p app-debug.apk -p app-debug-androidTest.apk -p seed.apk -D "$RUNNER_TEMP/replay-source"
+          cd "$RUNNER_TEMP/replay-source"
+          printf '%s  seed.apk\n' "$SEED" | sha256sum --strict --check
+          for apk in seed.apk app-debug.apk app-debug-androidTest.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" |
+              grep -Fx 'Signer #1 certificate SHA-256 digest: 2224aa38181515b230f27eb195327a2173a8dafd5eae7896d26cabe47e66ddfc'
+          done
+          mv seed.apk "$RUNNER_TEMP/seed.apk"
       - name: Bind the supplied pair to its independent hashes
         env:
           APP_SHA: ${{ inputs.app_sha256 }}
@@ -277,7 +316,7 @@ jobs:
           profile: pixel_2
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/run-apk-instrumentation.sh --lifecycle
+          script: bash tools/run-apk-instrumentation.sh ${{ inputs.operation == 'delivery' && '--upgrade' || '--lifecycle' }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

@@ -37,10 +37,12 @@ import sys
 from pathlib import Path
 
 text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-if not re.search(r"(?m)^OK \(5 tests\)\s*$", text):
-    raise SystemExit("instrumentation did not report exactly OK (5 tests)")
+if not re.search(r"(?m)^OK \(7 tests\)\s*$", text):
+    raise SystemExit("instrumentation did not report exactly OK (7 tests)")
 
 expected = {
+    "syntheticReplayRepeatsAndRejectsDamage",
+    "libraryRelinksByContentAndPreservesGamePreferences",
     "nativeIdentityAndFrameStepAreUsable",
     "rejectsWrongRomStateWithoutChangingLiveSession",
     "cartridgeSurvivesReloadSwitchAndNewNativeSession",
