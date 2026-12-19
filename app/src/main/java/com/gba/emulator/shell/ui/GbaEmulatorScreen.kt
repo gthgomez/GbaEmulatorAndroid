@@ -51,6 +51,7 @@ import com.gba.emulator.shell.RuntimeSelfTest
 import com.gba.emulator.shell.SaveRecoveryCatalog
 import com.gba.emulator.shell.SaveRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,12 +83,15 @@ fun GbaEmulatorScreen(
     var checkpointRom by rememberSaveable { mutableStateOf<String?>(null) }
     var transferRom by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun validTransfer(): Boolean {
+    fun takeTransferGame(uri: Uri?): String? {
         val expected = transferRom
         transferRom = null
-        val valid = expected != null && expected == session.loadedRom?.sha256
-        if (!valid) statusText = "Game changed. Select your game and try the transfer again."
-        return valid
+        if (uri == null) return null
+        if (expected == null || expected != session.loadedRom?.sha256) {
+            statusText = "Game changed. Select your game and try the transfer again."
+            return null
+        }
+        return expected
     }
 
     var running by remember { mutableStateOf(false) }
@@ -204,13 +208,12 @@ fun GbaEmulatorScreen(
     val exportSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri == null || !validTransfer()) {
-            return@rememberLauncherForActivityResult
-        }
+        val id = takeTransferGame(uri) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             running = true
             try {
-                val document = withContext(Dispatchers.IO) { session.exportCartridgeSaveFile() }
+                val document = withContext(Dispatchers.IO) { session.exportCartridgeSaveFile(expectedRomSha256 = id) }
                 if (document == null || document.bytes.isEmpty()) {
                     statusText = noSaveDataMessage
                     return@launch
@@ -234,13 +237,17 @@ fun GbaEmulatorScreen(
         }
     }
 
-    fun importCartridgeDocument(uri: android.net.Uri, legacyRaw: Boolean) {
+    fun importCartridgeDocument(uri: Uri?, legacyRaw: Boolean) {
+        val id = takeTransferGame(uri) ?: return
+        if (uri == null) return
         scope.launch {
             running = true
             try {
                 val imported = withContext(Dispatchers.IO) {
                     SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge).mapCatching { bytes ->
-                        session.importCartridgeSaveFile(bytes, legacyRaw) to bytes
+                        // A provider can return after rotation, cancellation or a ROM switch.
+                        ensureActive()
+                        session.importCartridgeSaveFile(bytes, legacyRaw, expectedRomSha256 = id) to bytes
                     }
                 }
                 imported.fold(
@@ -262,10 +269,10 @@ fun GbaEmulatorScreen(
     }
 
     val importSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && validTransfer()) importCartridgeDocument(uri, legacyRaw = false)
+        importCartridgeDocument(uri, legacyRaw = false)
     }
     val importLegacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && validTransfer()) importCartridgeDocument(uri, legacyRaw = true)
+        importCartridgeDocument(uri, legacyRaw = true)
     }
     if (confirmLegacyImport) {
         AlertDialog(
@@ -324,7 +331,10 @@ fun GbaEmulatorScreen(
                 try {
                     withContext(Dispatchers.IO) {
                         SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge)
-                            .mapCatching { session.recoverCartridge(romSha, it) }
+                            .mapCatching {
+                                ensureActive()
+                                session.recoverCartridge(romSha, it)
+                            }
                     }.fold(
                         onSuccess = ::applyLoadedRom,
                         onFailure = { error ->
@@ -367,13 +377,12 @@ fun GbaEmulatorScreen(
     val exportSaveStateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri == null || !validTransfer()) {
-            return@rememberLauncherForActivityResult
-        }
+        val id = takeTransferGame(uri) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             running = true
             try {
-                val document = withContext(Dispatchers.Default) { session.encodeSaveState() }
+                val document = withContext(Dispatchers.Default) { session.encodeSaveState(expectedRomSha256 = id) }
                 if (document == null || document.bytes.isEmpty()) {
                     statusText = noSaveDataMessage
                     return@launch
@@ -400,9 +409,8 @@ fun GbaEmulatorScreen(
     val importSaveStateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null || !validTransfer()) {
-            return@rememberLauncherForActivityResult
-        }
+        val id = takeTransferGame(uri) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             running = true
             try {
@@ -410,7 +418,7 @@ fun GbaEmulatorScreen(
                 readResult.fold(
                     onSuccess = { bytes ->
                         val decodeStatus = withContext(Dispatchers.IO) {
-                            session.loadSaveState(bytes)
+                            session.loadSaveState(bytes, expectedRomSha256 = id)
                         }
                         if (decodeStatus == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
                             statusText = saveStateLoadedFormat.format(decodeStatus.name)
@@ -505,7 +513,8 @@ fun GbaEmulatorScreen(
             if (romLoaded) {
                 Button(enabled = !running, onClick = onResumePlay, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.PlayArrow, null)
-                    Text("Resume · ${session.loadedRom?.displayName?.substringBeforeLast('.') ?: lastMetadata?.title}")
+                    val action = if (session.isStopped) "Review stop" else "Resume"
+                    Text("$action · ${session.loadedRom?.displayName?.substringBeforeLast('.') ?: lastMetadata?.title}")
                 }
                 lastMetadata?.let { metadata ->
                     Text(
