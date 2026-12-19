@@ -39,7 +39,7 @@ import com.gba.emulator.shell.*
 import com.gba.emulator.shell.R
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.channels.Channel
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,7 +56,7 @@ internal fun GameScreen(
 ) {
     var hasPresentedFrame by remember { mutableStateOf(false) }
     var overlayText by rememberSaveable { mutableStateOf("") }
-    var debugOverlay by remember { mutableStateOf("") }
+    var debugOverlay by remember(session) { mutableStateOf("") }
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     var failure by remember(session) { mutableStateOf(session.gameplayFailure) }
     val stopped = failure != null
@@ -87,7 +87,7 @@ internal fun GameScreen(
     val presentation = remember {
         Executors.newSingleThreadExecutor { task -> Thread(task, "GBA-presentation") }.asCoroutineDispatcher()
     }
-    val updates = remember { Channel<GameplayLoop.Metrics>(Channel.CONFLATED) }
+    val latestDebugFrame = remember(session, restartGeneration) { AtomicReference<GameplayLoop.Metrics>() }
     val scope = rememberCoroutineScope()
 
     val runtimeErrorTemplate = stringResource(R.string.game_runtime_error)
@@ -176,7 +176,6 @@ internal fun GameScreen(
     DisposableEffect(session) {
         onDispose {
             viewportController.close()
-            updates.cancel()
             presentation.close()
             emulation.close()
         }
@@ -203,6 +202,7 @@ internal fun GameScreen(
         overlayText = ""
         failure = null
         hasPresentedFrame = false
+        debugOverlay = ""
         restartGeneration += 1
         viewportController.invalidate(restartGeneration)
         menuOpen = false
@@ -210,12 +210,14 @@ internal fun GameScreen(
 
     BackHandler(enabled = activeRoute && !menuOpen, onBack = ::pause)
 
-    LaunchedEffect(updates) {
-        for (metrics in updates) {
-            if (!BuildConfig.DEBUG) continue
+    // Only the pause menu displays debug details. Defer native readback and
+    // formatting until the loop is idle. Keep live soak counters independent.
+    LaunchedEffect(menuOpen, loopActive, reloading, latestDebugFrame) {
+        if (BuildConfig.DEBUG && menuOpen && !loopActive && !reloading) {
+            val metrics = latestDebugFrame.get() ?: return@LaunchedEffect
             val frame = metrics.step
-            val videoSuffix = metrics.video?.let { diag ->
-                " · DISPCNT=0x${diag.dispcnt.toString(16)} nonZero=${diag.nonZeroPixelCount} " +
+            val videoSuffix = withContext(emulation) { session.getVideoDiagnostics() }?.let { diag ->
+                " · Paused DISPCNT=0x${diag.dispcnt.toString(16)} nonZero=${diag.nonZeroPixelCount} " +
                     "sample=0x${diag.sampleRgb565.toString(16)}"
             }.orEmpty()
             debugOverlay = String.format(
@@ -228,7 +230,7 @@ internal fun GameScreen(
                 frame.finalPc.toUInt().toString(16),
                 metrics.underruns,
                 frame.schedulerCyclesDelta,
-                playbackSpeed.label,
+                metrics.speedLabel,
                 metrics.batchFrames,
                 frame.audioUnderruns,
                 if (metrics.behindSchedule) " behind" else "",
@@ -258,7 +260,7 @@ internal fun GameScreen(
                                         error.message.orEmpty()
                                 }
                             },
-                        ) { updates.trySend(it) }
+                        ) { latestDebugFrame.set(it) }
                 }
             } finally {
                 inputAttached = false
