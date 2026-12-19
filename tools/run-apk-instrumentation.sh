@@ -43,7 +43,11 @@ for package in com.gba.emulator.shell.debug com.gba.emulator.shell.debug.test; d
     [[ "$installed_path" == package:/*/base.apk && "$installed_path" != *$'\n'* ]]
     expected="$app_apk"
     if [[ "$package" == *.test ]]; then expected="$test_apk"; fi
-    adb pull "${installed_path#package:}" "$qualification_dir/installed.apk" >/dev/null
+    # Stream the installed bytes without adb sync compression. A failed or
+    # truncated stream must still fail the complete byte comparison below.
+    path="${installed_path#package:}"
+    [[ "$path" =~ ^/data/app/[a-zA-Z0-9._~=/+-]+/base\.apk$ ]]
+    adb exec-out cat "$path" > "$qualification_dir/installed.apk"
     cmp "$expected" "$qualification_dir/installed.apk"
     sha256sum "$expected"
 done
