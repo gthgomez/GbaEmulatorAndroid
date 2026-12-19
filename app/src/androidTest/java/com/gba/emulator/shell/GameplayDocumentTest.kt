@@ -79,7 +79,7 @@ class GameplayDocumentTest {
             val boostLabel = "Hold for double speed at 1×"
             fun requireSpeed(speed: String) {
                 requireNode("active playback $speed") {
-                    it.contentDescription?.toString() == boostLabel && it.stateDescription?.toString() == "Playback $speed"
+                    it.contentDescription?.toString() == boostLabel && androidx.core.view.accessibility.AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() == "Playback $speed"
                 }
             }
             requireSpeed("1×")
