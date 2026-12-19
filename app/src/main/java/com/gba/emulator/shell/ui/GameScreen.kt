@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,7 +55,8 @@ internal fun GameScreen(
     var overlayText by rememberSaveable { mutableStateOf("") }
     var debugOverlay by remember { mutableStateOf("") }
     var menuOpen by rememberSaveable { mutableStateOf(false) }
-    var stopped by rememberSaveable { mutableStateOf(false) }
+    var failure by remember(session) { mutableStateOf(session.gameplayFailure) }
+    val stopped = failure != null
     var loopActive by remember { mutableStateOf(false) }
     var reloading by remember { mutableStateOf(false) }
     val running = !menuOpen && !stopped
@@ -87,6 +89,21 @@ internal fun GameScreen(
 
     val runtimeErrorTemplate = stringResource(R.string.game_runtime_error)
     val stopReasonTemplate = stringResource(R.string.game_stop_reason)
+    fun describe(frame: GbaRuntimeBridge.FrameResult): String =
+        if (frame.status != GbaRuntimeBridge.RuntimeStatus.Ok) {
+            String.format(runtimeErrorTemplate, frame.status.name)
+        } else {
+            String.format(
+                stopReasonTemplate, frame.stopReason.name, frame.executedSteps,
+                frame.unsupportedSteps, frame.finalPc.toUInt().toString(16),
+            )
+        }
+    fun showStop(frame: GbaRuntimeBridge.FrameResult) {
+        failure = frame
+        Log.w(LOG_TAG, describe(frame))
+    }
+    val statusText = listOfNotNull(failure?.let(::describe), overlayText.takeIf { it.isNotBlank() })
+        .joinToString("\n")
     val debugOverlayTemplate = stringResource(R.string.game_debug_overlay)
     val loadingGraphicsText = stringResource(R.string.game_loading_graphics)
     val activity = context.findActivity()
@@ -98,8 +115,11 @@ internal fun GameScreen(
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val pausedByLifecycle = !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
+    // ON_PAUSE detaches input immediately, even while the previous worker
+    // is still flushing to disk during a rapid pause/resume.
+    var inputAttached by remember(keypad) { mutableStateOf(false) }
     val focused = LocalWindowInfo.current.isWindowFocused
-    val acceptingInput = hasPresentedFrame && running && activeRoute && !pausedByLifecycle && focused
+    val acceptingInput = hasPresentedFrame && inputAttached && running && activeRoute && !pausedByLifecycle && focused
     TrackPlaytime(gameId, activeRoute && running && !pausedByLifecycle)
     val audioFocused = rememberGameAudioFocus(
         running && activeRoute && !pausedByLifecycle && audioMode != AudioPlaybackMode.Mute &&
@@ -115,7 +135,10 @@ internal fun GameScreen(
 
     DisposableEffect(lifecycleOwner, keypad) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) controller.detach(keypad)
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                inputAttached = false
+                controller.detach(keypad)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -167,6 +190,7 @@ internal fun GameScreen(
     }
 
     fun pause() {
+        inputAttached = false
         controller.detach(keypad)
         boosting = false
         menuOpen = true
@@ -174,7 +198,7 @@ internal fun GameScreen(
 
     fun newTimeline() {
         overlayText = ""
-        stopped = false
+        failure = null
         hasPresentedFrame = false
         restartGeneration += 1
         viewportController.invalidate(restartGeneration)
@@ -212,33 +236,36 @@ internal fun GameScreen(
     LaunchedEffect(keypad) {
         if (!running || !activeRoute) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            loopActive = true
+            session.gameplayFailure?.let {
+                showStop(it)
+                return@repeatOnLifecycle
+            }
             controller.attach(keypad, gamepad)
-            val failure = try {
+            inputAttached = true
+            loopActive = true
+            val returned = try {
                 withContext(emulation) {
                     GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
                         .run(
                             restartGeneration, { controls }, keypad,
                             reportSaveError = { error ->
-                                Log.w(LOG_TAG, "Cartridge save could not be written", error)
-                                scope.launch { overlayText = "Cartridge save could not be written. ${error.message}" }
+                                Log.w(LOG_TAG, "Save or checkpoint failed", error)
+                                scope.launch {
+                                    overlayText = "Save or checkpoint failed. Keep this session open and check storage. " +
+                                        error.message.orEmpty()
+                                }
                             },
                         ) { updates.trySend(it) }
                 }
             } finally {
+                inputAttached = false
                 controller.detach(keypad)
+                // A concurrent pause can cancel withContext after native execution
+                // but before its return value is delivered to this screen.
+                session.gameplayFailure?.let(::showStop)
                 loopActive = false
-            } ?: return@repeatOnLifecycle
-            overlayText = if (failure.status != GbaRuntimeBridge.RuntimeStatus.Ok) {
-                String.format(runtimeErrorTemplate, failure.status.name)
-            } else {
-                String.format(
-                    stopReasonTemplate, failure.stopReason.name, failure.executedSteps,
-                    failure.unsupportedSteps, failure.finalPc.toUInt().toString(16),
-                )
             }
-            Log.w(LOG_TAG, overlayText)
-            stopped = true
+            if (returned != null && failure == null) showStop(returned)
         }
     }
 
@@ -297,7 +324,10 @@ internal fun GameScreen(
                 }
                 Box(
                     Modifier.size(48.dp)
-                        .semantics { contentDescription = "Hold for double speed at 1×" }
+                        .semantics {
+                            contentDescription = "Hold for double speed at 1×"
+                            if (!acceptingInput) disabled()
+                        }
                         .pointerInput(acceptingInput) {
                             if (!acceptingInput) return@pointerInput
                             detectTapGestures(onPress = {
@@ -313,8 +343,8 @@ internal fun GameScreen(
         }
         Box(Modifier.align(Alignment.TopCenter).padding(top = 52.dp)) {
             GuidedSoakIndicator(visible = !menuOpen)
-            if (overlayText.isNotBlank() && !menuOpen) {
-                Text(overlayText, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            if (statusText.isNotBlank() && !menuOpen) {
+                Text(statusText, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.background(Color.Black.copy(alpha = 0.85f)).padding(8.dp))
             }
         }
@@ -323,7 +353,7 @@ internal fun GameScreen(
                 session = session,
                 ready = !loopActive && !reloading,
                 stopped = stopped,
-                status = overlayText,
+                status = statusText,
                 debugInfo = debugOverlay,
                 speed = selectedSpeed,
                 onSpeed = {
@@ -370,7 +400,10 @@ internal fun GameScreen(
                         }
                     }
                 },
-                onExit = onExit,
+                onExit = {
+                    menuOpen = false
+                    onExit()
+                },
             )
         }
     }

@@ -75,6 +75,7 @@ class GameplayDocumentTest {
             click("Pause for persistent speed") { it.contentDescription?.toString() == "Pause game" }
             click("2× playback") { it.contentDescription?.toString() == "Play at double speed, 2 times" }
             click("Resume gameplay") { it.isEnabled && it.text?.toString() == "Resume" }
+            requireNode("dismissed pause menu") { it.contentDescription?.toString() == "Pause game" }
             requireNode("fast-forward indicator") { it.text?.toString() in listOf("2×", "2x") }
             tap("A Button", holdMillis = 200) { it.contentDescription?.toString() == "A Button" }
             requirePresentedBars(first = Color.GREEN)
@@ -138,6 +139,12 @@ class GameplayDocumentTest {
             awaitGuestStop()
             tap("A while stopped", 200) { it.contentDescription?.toString() == "A Button" }
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
+            click("Pause stopped guest") { it.contentDescription?.toString() == "Pause game" }
+            click("Library after stop") { it.text?.toString() == "Return to library" }
+            click("Inspect stopped game") { it.text?.toString()?.startsWith("Review stop ·") == true }
+            requireNode("Trap retained through library round trip") {
+                it.text?.toString()?.contains("Stopped (UnsupportedInstruction) at PC 0x8000078") == true
+            }
             restart("Restart stopped guest")
             requirePresentedBars(landscape = true)
             // A fresh input and its release distinguish the running guest from a retained surface.
@@ -290,9 +297,13 @@ class GameplayDocumentTest {
     }
 
     private fun click(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
-        var node: AccessibilityNodeInfo? = requireNode(description, predicate)
-        while (node != null && !node.isClickable) node = node.parent
-        assertTrue("Click did not reach $description", node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        // The pause menu appears immediately, but resume and restart stay disabled
+        // until the previous game worker has finished writing its checkpoint.
+        fun enabledButton(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
+            .firstOrNull { it.isClickable && it.isEnabled }
+        val label = requireNode(description) { predicate(it) && enabledButton(it) != null }
+        assertTrue("Click did not reach $description",
+            enabledButton(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
     }
 
     private fun tap(description: String, holdMillis: Int = 0, predicate: (AccessibilityNodeInfo) -> Boolean) {
@@ -346,7 +357,7 @@ class GameplayDocumentTest {
             kotlin.math.abs(Color.blue(pixel) - Color.blue(expected)) < 48
 
     private fun boundsOf(label: String) = Rect().also { bounds ->
-        requireNode(label) { it.contentDescription?.toString() == label }.getBoundsInScreen(bounds)
+        requireNode(label) { it.isEnabled && it.contentDescription?.toString() == label }.getBoundsInScreen(bounds)
         check(!bounds.isEmpty) { "$label has no visible bounds" }
     }
 

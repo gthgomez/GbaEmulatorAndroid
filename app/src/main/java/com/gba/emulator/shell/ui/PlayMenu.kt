@@ -92,11 +92,11 @@ internal fun PlayMenu(
                                 Page.Pause -> {
                                     if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
                                     if (status.isNotBlank()) Text(status, color = MaterialTheme.colorScheme.error)
-                                    SpeedSelectorRow(speed, onSpeed)
-                                    StateSlotsButton(session = session, enabled = ready) { onRestored() }
                                     OutlinedButton(onClick = onExit, enabled = ready, modifier = Modifier.fillMaxWidth()) {
                                         Text("Return to library")
                                     }
+                                    SpeedSelectorRow(speed, onSpeed)
+                                    StateSlotsButton(session = session, enabled = ready) { onRestored() }
                                     Text("Audio", style = MaterialTheme.typography.titleSmall)
                                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         for (choice in AudioPlaybackMode.entries) {
