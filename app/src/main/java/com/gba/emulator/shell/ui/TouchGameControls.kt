@@ -21,6 +21,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gba.emulator.shell.KeypadButtons
 
+// Keep the keycap translucent. Only the small area under its legend needs a
+// minimum combined opacity over bright game frames to keep white text legible.
+internal fun legendBacking(keyOpacity: Float): Color {
+    val minimum = 0.70f
+    if (keyOpacity >= minimum) return Color.Transparent
+    return FlowframeColors.DarkSurface.copy(alpha = (minimum - keyOpacity) / (1f - keyOpacity))
+}
+
 @Composable
 internal fun TouchGameControls(
     profile: TouchProfile,
@@ -101,11 +109,15 @@ internal fun TouchGameControls(
                     // Fixed legends are sized to the keycap. Menu text follows system font scaling.
                     Text(
                         target.label,
+                        modifier = Modifier.background(
+                            if (down) Color.Transparent else legendBacking(profile.opacity),
+                            RoundedCornerShape(2.dp),
+                        ),
                         fontWeight = FontWeight.Bold,
                         fontSize = with(LocalDensity.current) { labelSize.dp.toSp() },
                         lineHeight = with(LocalDensity.current) { (labelSize * 1.2f).dp.toSp() },
                         maxLines = 1,
-                        color = if (down) FlowframeColors.Ink else Color.White.copy(alpha = profile.opacity),
+                        color = if (down) FlowframeColors.Ink else Color.White,
                     )
                 }
             }

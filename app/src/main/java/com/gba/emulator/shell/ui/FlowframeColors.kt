@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.Color
 object FlowframeColors {
     val PlayStageBlack = Color(0xFF000000)
 
+    // Material also uses primary for text buttons and icons on pale surfaces.
+    val SkyInk = Color(0xFF005A79)
     val SkyNeon = Color(0xFF2EC8FF)
     val OnSkyNeon = Color(0xFF061018)
     val SkyWash = Color(0xFFE0F4FF)
@@ -20,7 +22,7 @@ object FlowframeColors {
     val ShellSurfaceVariant = Color(0xFFE8F2FA)
     val Ink = Color(0xFF14181C)
     val Muted = Color(0xFF5A6572)
-    val Outline = Color(0xFFC5D8E8)
+    val Outline = Color(0xFF677D8C)
     val Error = Color(0xFFB3261E)
     val OnError = Color(0xFFFFFFFF)
 
@@ -30,7 +32,7 @@ object FlowframeColors {
     val DarkSurfaceVariant = Color(0xFF242A38)
     val DarkInk = Color(0xFFE2E8F0)
     val DarkMuted = Color(0xFF8B95A5)
-    val DarkOutline = Color(0xFF2E3545)
+    val DarkOutline = Color(0xFF758698)
 
     // Gameplay chrome tokens (centralized)
     val ChromeBar = Color(0xFF1A2330)
@@ -42,8 +44,8 @@ object FlowframeColors {
 
 object FlowframeColorSchemes {
     val light = lightColorScheme(
-        primary = FlowframeColors.SkyNeon,
-        onPrimary = FlowframeColors.OnSkyNeon,
+        primary = FlowframeColors.SkyInk,
+        onPrimary = FlowframeColors.ShellSurface,
         primaryContainer = FlowframeColors.SkyWash,
         onPrimaryContainer = FlowframeColors.Ink,
         background = FlowframeColors.ShellBackground,
@@ -75,7 +77,7 @@ object FlowframeColorSchemes {
 
     /** High-contrast light shell; play stage stays true black. */
     val highContrastLight = lightColorScheme(
-        primary = Color(0xFF0095C8),
+        primary = Color(0xFF004057),
         onPrimary = Color(0xFFFFFFFF),
         primaryContainer = Color(0xFFB8EBFF),
         onPrimaryContainer = Color(0xFF000000),
