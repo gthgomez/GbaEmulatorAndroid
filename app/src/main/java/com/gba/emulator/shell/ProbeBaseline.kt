@@ -4,6 +4,10 @@ package com.gba.emulator.shell
 internal data class ProbeBuild(
     val version: Int, val app: String, val engine: String, val api: Int, val arch: String, val type: String,
 ) {
+    fun valid() = version > 0 && api > 0 && app.matches(Regex("local|[a-f0-9]{40}")) &&
+        engine.matches(Regex("[a-f0-9]{40} (locked|development(-dirty)?) lock=[a-f0-9]{40}")) &&
+        arch == probeArchitecture(arch) && type in setOf("debug", "release")
+
     fun summary() = "Build $version • $app\nEngine $engine\nAPI $api • $arch • $type"
 
     fun comparable(other: ProbeBuild) = arch != "unavailable" &&
@@ -28,12 +32,16 @@ internal data class ProbeBaseline(
     val output: Long,
     val machine: Long,
 ) {
+    private fun valid() = build.valid() && workloadDigest.matches(Regex("[a-f0-9]{64}")) &&
+        p95 > 0 && p99 >= p95 && timedNs / 1000 >= p99
+
     fun encode() = with(build) {
         listOf(version, app, engine, api, arch, type, workloadDigest, timedNs, p95, p99, output, machine)
             .joinToString("|")
     }
 
     fun report(current: ProbeResult, installed: ProbeBuild): String {
+        if (!valid()) return "Invalid baseline • comparison skipped"
         val provenance = "Baseline • ${build.summary()}\nWorkload SHA-256 $workloadDigest"
         // A different workload may also have a different frame count. Never
         // recompute its rate using the current build's sample count.
@@ -54,17 +62,11 @@ internal data class ProbeBaseline(
         fun decode(raw: String?): ProbeBaseline? {
             if (raw == null || raw.length > 512) return null
             val f = raw.split('|')
-            if (f.size != 12 || !f[1].matches(Regex("local|[a-f0-9]{40}")) ||
-                !f[2].matches(Regex("[a-f0-9]{40} (locked|development(-dirty)?) lock=[a-f0-9]{40}")) ||
-                f[4] != probeArchitecture(f[4]) || f[5] !in setOf("debug", "release") ||
-                !f[6].matches(Regex("[a-f0-9]{64}"))) return null
+            if (f.size != 12) return null
             return try {
                 val build = ProbeBuild(f[0].toInt(), f[1], f[2], f[3].toInt(), f[4], f[5])
                 ProbeBaseline(build, f[6], f[7].toLong(), f[8].toLong(), f[9].toLong(),
-                    f[10].toLong(), f[11].toLong()).takeIf {
-                    build.version > 0 && build.api > 0 && it.p95 > 0 && it.p99 >= it.p95 &&
-                        it.timedNs / 1000 >= it.p99
-                }
+                    f[10].toLong(), f[11].toLong()).takeIf { it.valid() }
             } catch (_: NumberFormatException) {
                 null
             }

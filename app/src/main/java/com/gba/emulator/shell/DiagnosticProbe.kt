@@ -71,6 +71,14 @@ internal object DiagnosticProbe {
     const val WARMUP = 12
     const val SAMPLES = 120
 
+    private val fixture by lazy { SyntheticRom.build12ByteTestRom() }
+    private val demo by lazy {
+        "ARM demo v1 • $WARMUP+$SAMPLES • A 4/8 • RGB565 + PCM • " +
+            "${EmulatorSession.DEFAULT_MAX_INSTRUCTIONS_PER_FRAME} steps\n${fixture.digestHex()}"
+    }
+
+    fun workload(sampleVideo: Boolean) = if (sampleVideo) "$demo + video diagnostics every 30 frames" else demo
+
     @Synchronized fun engine() = GbaRuntimeBridge.nativeEngineIdentity()
 
     @Synchronized fun checkSaves(cache: File): Boolean = try {
@@ -81,13 +89,12 @@ internal object DiagnosticProbe {
     }
 
     @Synchronized fun run(cache: File, sampleVideo: Boolean = false, progress: (Int) -> Unit): ProbeResult {
-        val fixture = SyntheticRom.build12ByteTestRom()
         val pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
         val audio = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
         val budget = EmulatorSession.DEFAULT_MAX_INSTRUCTIONS_PER_FRAME
         val times = LongArray(SAMPLES)
         val result = GbaRuntimeBridge.withHandle { handle ->
-            check(GbaRuntimeBridge.loadRom(handle, fixture) == GbaRuntimeBridge.RuntimeStatus.Ok)
+            check(GbaRuntimeBridge.loadRom(handle, fixture.copyOf()) == GbaRuntimeBridge.RuntimeStatus.Ok)
             check(GbaRuntimeBridge.seedDemoEnvironment(handle) == GbaRuntimeBridge.RuntimeStatus.Ok)
             var signature = 1L
             var tone = false
@@ -121,9 +128,7 @@ internal object DiagnosticProbe {
         }
         progress(WARMUP + SAMPLES)
         times.sort()
-        val workload = "ARM demo v1 • $WARMUP+$SAMPLES • A 4/8 • RGB565 + PCM • $budget steps\n${fixture.digestHex()}"
-        val id = if (sampleVideo) "$workload + video diagnostics every 30 frames" else workload
-        return ProbeResult(id, times.sum(),
+        return ProbeResult(workload(sampleVideo), times.sum(),
             times[(95 * SAMPLES - 1) / 100] / 1000, times[(99 * SAMPLES - 1) / 100] / 1000,
             result.first, checkSaves(cache), result.second)
     }

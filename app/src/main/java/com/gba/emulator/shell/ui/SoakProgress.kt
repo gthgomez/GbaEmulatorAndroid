@@ -73,6 +73,30 @@ internal data class SoakProgress(
     }
 }
 
-internal fun validatedTrace(value: String?): String =
-    value?.takeIf { it.length <= 12_000 && it.count { c -> c == '\n' } <= 60 &&
-        it.all { c -> c in '0'..'9' || c == '-' || c == ',' || c == '\n' } }.orEmpty()
+// Only minute rows produced by advance() may leave app storage. A delayed
+// sample may cross multiple minute boundaries, so gaps in time are valid.
+internal fun validatedTrace(value: String?): String {
+    if (value.isNullOrEmpty() || value.length > 12_000 || !value.endsWith('\n')) return ""
+    val rows = value.dropLast(1).split('\n')
+    if (rows.size > 60) return ""
+    var minute = 0L
+    for (row in rows) {
+        val fields = row.split(',')
+        if (fields.size != 14) return ""
+        val data = fields.map {
+            val n = it.toLongOrNull() ?: return ""
+            if (n.toString() != it) return ""
+            n
+        }
+        if (data[0] / 60 <= minute || minute >= 60) return ""
+        minute = data[0] / 60
+        if (data[4] !in -1L..6L || data[5] < -1 || data[6] < -1) return ""
+        if (listOf(1, 2, 3, 7, 8, 13).any { data[it] < 0 }) return ""
+        for (p95 in listOf(9, 11)) {
+            val low = data[p95]
+            val high = data[p95 + 1]
+            if (low < -1 || high < low || (low == -1L && high != -1L)) return ""
+        }
+    }
+    return value
+}
