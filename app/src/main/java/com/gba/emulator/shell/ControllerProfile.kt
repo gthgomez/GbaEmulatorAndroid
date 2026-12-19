@@ -45,6 +45,15 @@ internal data class ControllerProfile(
         else -> 0
     }
 
+    // Android devices may send a D-pad as key events, hat axes or both.
+    fun axes(x: Float, y: Float, hatX: Float, hatY: Float, left: Float, right: Float): Int =
+        axis(x, KeypadButtons.LEFT, KeypadButtons.RIGHT) or
+            axis(y, KeypadButtons.UP, KeypadButtons.DOWN) or
+            axis(hatX, bindings[PadKey.Left.ordinal], bindings[PadKey.Right.ordinal]) or
+            axis(hatY, bindings[PadKey.Up.ordinal], bindings[PadKey.Down.ordinal]) or
+            axis(left, 0, bindings[PadKey.LeftTrigger.ordinal]) or
+            axis(right, 0, bindings[PadKey.RightTrigger.ordinal])
+
     companion object {
         fun restore(encoded: String?, deadZone: Float): ControllerProfile {
             val defaults = ControllerProfile()

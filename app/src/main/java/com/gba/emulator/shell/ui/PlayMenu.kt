@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gba.emulator.shell.*
+import com.gba.emulator.shell.R
 import kotlin.math.roundToInt
 
 private enum class Page { Pause, Touch, Gamepad, Restart }
@@ -168,7 +169,7 @@ private fun TouchSettings(touch: TouchProfile, change: (TouchProfile) -> Unit) {
 
 @Composable
 private fun PadSettings(profile: ControllerProfile, change: (ControllerProfile) -> Unit) {
-    Text("USB and Bluetooth · Choose a physical key for each GBA button. Assigned keys swap places. The stick and hat always move.")
+    Text("USB and Bluetooth · Choose a physical key for each GBA button. Assigned keys swap places. The hat follows D-pad mapping. The left stick always moves.")
     Adjustment("Stick dead zone", profile.deadZone, 0.15f..0.8f) { change(profile.copy(deadZone = it)) }
     for (button in PadKey.entries.filter { it.defaultBit != 0 }) {
         var expanded by remember { mutableStateOf(false) }

@@ -53,16 +53,22 @@ internal class ControllerInput : InputManager.InputDeviceListener {
         if (target == null) return false
         if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
         val pad = pads.getOrPut(event.deviceId) { Pad() }
-        pad.axes = profile.axis(event.getAxisValue(MotionEvent.AXIS_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
-            profile.axis(event.getAxisValue(MotionEvent.AXIS_HAT_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
-            profile.axis(event.getAxisValue(MotionEvent.AXIS_Y), KeypadButtons.UP, KeypadButtons.DOWN) or
-            profile.axis(event.getAxisValue(MotionEvent.AXIS_HAT_Y), KeypadButtons.UP, KeypadButtons.DOWN)
+        pad.axes = profile.axes(
+            event.getAxisValue(MotionEvent.AXIS_X),
+            event.getAxisValue(MotionEvent.AXIS_Y),
+            event.getAxisValue(MotionEvent.AXIS_HAT_X),
+            event.getAxisValue(MotionEvent.AXIS_HAT_Y),
+            maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),
+            maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)),
+        )
         updateMask()
         return true
     }
 
+    private fun currentMask() = pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes }
+
     private fun updateMask() {
-        target?.setController(pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes })
+        target?.setController(currentMask())
     }
 
     fun clear() {
@@ -73,6 +79,6 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     override fun onInputDeviceAdded(deviceId: Int) = Unit
     override fun onInputDeviceChanged(deviceId: Int) = onInputDeviceRemoved(deviceId)
     override fun onInputDeviceRemoved(deviceId: Int) {
-        if (pads.remove(deviceId) != null) updateMask()
+        if (pads.remove(deviceId) != null) target?.resyncController(currentMask())
     }
 }

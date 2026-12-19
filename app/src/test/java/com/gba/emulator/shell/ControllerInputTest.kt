@@ -26,6 +26,16 @@ class ControllerInputTest {
     }
 
     @Test
+    fun analogTriggersAndHatFollowPhysicalMappingAndKeepStickIndependent() {
+        val profile = ControllerProfile().assign(KeypadButtons.A, PadKey.Up)
+            .assign(KeypadButtons.L, PadKey.LeftTrigger).assign(KeypadButtons.R, PadKey.RightTrigger)
+        assertEquals(KeypadButtons.UP or KeypadButtons.RIGHT or KeypadButtons.A or KeypadButtons.L,
+            profile.axes(1f, -1f, 0f, -1f, 0.8f, 0.1f))
+        assertEquals(KeypadButtons.R, profile.axes(0f, 0f, 0f, 0f, 0.3f, 1f))
+        assertEquals(0, profile.axes(0f, 0f, 0f, 0f, 0f, 0f))
+    }
+
+    @Test
     fun removalFocusLossAndReconnectRespectIndependentKeyStates() {
         val controller = ControllerInput()
         val keypad = GameplayKeypad()
@@ -36,7 +46,12 @@ class ControllerInputTest {
         controller.keyChange(15, PadKey.Up.code, true)
         assertEquals(KeypadButtons.A, keypad.sampleFrame())
         assertEquals(KeypadButtons.A or KeypadButtons.UP, keypad.sampleFrame())
+        // An unconsumed press from a disconnected pad must not replay on the next frame.
+        controller.keyChange(12, PadKey.B.code, true)
+        keypad.setTouch(KeypadButtons.R)
         controller.onInputDeviceRemoved(12)
+        assertEquals(KeypadButtons.UP or KeypadButtons.R, keypad.sampleFrame())
+        keypad.setTouch(0)
         assertEquals(KeypadButtons.UP, keypad.sampleFrame())
         controller.clear()
         controller.keyChange(15, PadKey.Up.code, true, repeatCount = 1)
