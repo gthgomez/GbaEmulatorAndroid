@@ -27,20 +27,28 @@ class DiagnosticProbeTest {
             DiagnosticProbe.run(cache) { if (it == 2) throw CancellationException() }
         }
         val a = DiagnosticProbe.run(cache) {}
+        val identity = com.gba.emulator.shell.ui.probeBuild()
+        assertTrue(identity.arch in setOf("arm64-v8a", "x86_64"))
+        val baseline = ProbeBaseline.select(identity, a)
+        assertEquals(baseline, ProbeBaseline.decode(baseline.encode()))
         val withVideo = List(2) { DiagnosticProbe.run(cache, sampleVideo = true) {} }
         val b = DiagnosticProbe.run(cache) {}
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         for ((i, result) in (listOf(a) + withVideo + b).withIndex()) {
             assertTrue(result.savesOk)
+            assertTrue(result.timedNs > 0 && result.p95Us in 1..result.p99Us)
             assertEquals(a.output, result.output)
             assertEquals(a.machine, result.machine)
             instrumentation.sendStatus(2, android.os.Bundle().apply {
                 putString("synthetic", "trial=$i video=${i in 1..2} fps=${result.fps} " +
+                    "ns=${result.timedNs} workload=${result.workloadDigest} arch=${identity.arch} " +
                     "p95us=${result.p95Us} p99us=${result.p99Us} output=${result.output} machine=${result.machine}")
             })
         }
         assertEquals(withVideo.first().workload, withVideo.last().workload)
         assertTrue(a.workload != withVideo.first().workload)
+        assertTrue(baseline.report(withVideo.first(), identity).contains("skipped"))
+        assertTrue(!baseline.report(b, identity).contains("skipped"))
         val before = android.os.Debug.getNativeHeapAllocatedSize()
         repeat(32) {
             val runtime = RuntimeSelfTest.run()

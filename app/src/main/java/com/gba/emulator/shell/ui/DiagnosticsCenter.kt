@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Debug
@@ -40,6 +39,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.gba.emulator.shell.BuildConfig
 import com.gba.emulator.shell.DiagnosticProbe
 import com.gba.emulator.shell.ProbeResult
+import com.gba.emulator.shell.ProbeBuild
+import com.gba.emulator.shell.ProbeBaseline
+import com.gba.emulator.shell.probeArchitecture
 import com.gba.emulator.shell.digestHex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -76,10 +78,13 @@ private fun lastExit(context: Context): String {
     }.getOrDefault("unavailable")
 }
 
-internal fun installedBuild(context: Context): String = buildString {
-    appendLine("${BuildConfig.APPLICATION_ID} • ${BuildConfig.BUILD_TYPE} • API ${Build.VERSION.SDK_INT}")
+internal fun probeBuild() = ProbeBuild(BuildConfig.VERSION_CODE, BuildConfig.APP_REVISION,
+    DiagnosticProbe.engine(), Build.VERSION.SDK_INT, probeArchitecture(System.getProperty("os.arch")), BuildConfig.BUILD_TYPE)
+
+internal fun installedBuild(context: Context, identity: ProbeBuild = probeBuild()): String = buildString {
+    appendLine("${BuildConfig.APPLICATION_ID} • ${BuildConfig.BUILD_TYPE} • API ${identity.api} • ${identity.arch}")
     appendLine("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • ${BuildConfig.APP_REVISION}")
-    appendLine("Engine ${DiagnosticProbe.engine()}")
+    appendLine("Engine ${identity.engine}")
     appendLine("Signer SHA-256 ${signer(context)}")
     val runtime = Runtime.getRuntime()
     appendLine("Heap MiB • JVM ${(runtime.totalMemory() - runtime.freeMemory()) / 1048576} • native ${Debug.getNativeHeapAllocatedSize() / 1048576}")
@@ -95,12 +100,6 @@ private val checks = listOf(
     "Saves • reopen a disposable game after update",
 )
 private val answers = listOf("Untested", "Pass", "Issue")
-
-private fun SharedPreferences.baseline(): ProbeResult? {
-    val workload = getString("workload", null) ?: return null
-    return ProbeResult(workload, getFloat("fps", 0f).toDouble(), getLong("p95", 0),
-        getLong("p99", 0), getLong("output", 0), true, getLong("machine", 0))
-}
 
 // Keep the most recent disposable probe available after leaving to play a game.
 private object LatestChecks {
@@ -126,9 +125,19 @@ private fun DiagnosticsPanel(close: () -> Unit) {
     }
     val scope = rememberCoroutineScope()
     var build by remember { mutableStateOf("Reading build…") }
-    LaunchedEffect(context) { build = withContext(Dispatchers.IO) { installedBuild(context) } }
+    var identity by remember { mutableStateOf<ProbeBuild?>(null) }
+    LaunchedEffect(context) {
+        val (info, description) = withContext(Dispatchers.IO) {
+            val info = probeBuild()
+            info to installedBuild(context, info)
+        }
+        identity = info
+        build = description
+    }
+    val installed = identity
     val gameplay = remember { GameplayTelemetry.latest?.report() ?: "Speed, frame distribution, input and audio unavailable • play first" }
-    var baseline by remember { mutableStateOf(prefs.baseline()) }
+    val legacyBaseline = remember { prefs.contains("workload") || prefs.contains("baseline-v2") }
+    var baseline by remember { mutableStateOf(ProbeBaseline.decode(prefs.all["baseline-v2"] as? String)) }
     var result by remember { mutableStateOf(LatestChecks.result) }
     var status by remember { mutableStateOf(result?.summary() ?: "Benchmark unavailable • run below") }
     var integrity by remember { mutableStateOf(LatestChecks.integrity) }
@@ -140,13 +149,9 @@ private fun DiagnosticsPanel(close: () -> Unit) {
     var responses by remember {
         mutableStateOf(checks.indices.map { prefs.getInt("${BuildConfig.VERSION_CODE}.$it", 0).coerceIn(0, 2) })
     }
-    val comparison = result?.let { current ->
-        val previous = baseline
-        val values = if (previous == null) "" else {
-            val version = prefs.getInt("version", 0)
-            "\nBaseline build $version • ${previous.fps.toInt()} fps • p95 ${previous.p95Us} µs"
-        }
-        current.compareToBaseline(previous) + values
+    val comparison = if (installed == null) "" else result?.let { current ->
+        baseline?.report(current, installed) ?: if (legacyBaseline)
+            "Previous baseline incomplete • comparison skipped" else "No baseline selected"
     }.orEmpty()
     fun report() = buildString {
         appendLine(build)
@@ -227,13 +232,11 @@ private fun DiagnosticsPanel(close: () -> Unit) {
                         }
                     }
                 }) { Text("Run benchmark") }
-                result?.takeIf { it.savesOk }?.let { measured ->
+                if (installed != null) result?.takeIf { it.savesOk }?.let { measured ->
                     OutlinedButton(onClick = {
-                        prefs.edit().putString("workload", measured.workload).putFloat("fps", measured.fps.toFloat())
-                            .putLong("p95", measured.p95Us).putLong("p99", measured.p99Us)
-                            .putLong("output", measured.output).putLong("machine", measured.machine)
-                            .putInt("version", BuildConfig.VERSION_CODE).apply()
-                        baseline = measured
+                        val selected = ProbeBaseline.select(installed, measured)
+                        prefs.edit().putString("baseline-v2", selected.encode()).apply()
+                        baseline = selected
                     }) { Text(if (baseline == null) "Set as known good" else "Replace known good") }
                 }
                 Text("Reopens scratch SRAM, damages a copy, checks rejection and restores a synthetic state. Your saves stay untouched.")

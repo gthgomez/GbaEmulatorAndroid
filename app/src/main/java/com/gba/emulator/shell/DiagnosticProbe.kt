@@ -37,13 +37,16 @@ internal fun ByteArray.digestHex(): String =
 
 internal data class ProbeResult(
     val workload: String,
-    val fps: Double,
+    val timedNs: Long,
     val p95Us: Long,
     val p99Us: Long,
     val output: Long,
     val savesOk: Boolean,
     val machine: Long = 0,
 ) {
+    val fps get() = DiagnosticProbe.SAMPLES * 1e9 / timedNs
+    val workloadDigest = workload.toByteArray().digestHex()
+
     fun compareToBaseline(previous: ProbeResult?): String {
         if (previous == null) return "No baseline selected"
         if (workload != previous.workload) return "Workload changed • comparison skipped"
@@ -57,8 +60,10 @@ internal data class ProbeResult(
         return if (flags.isEmpty()) "No regression detected in probe" else "Investigate " + flags.joinToString()
     }
 
-    fun summary() = "Synthetic JNI • %.2f fps • p95/p99 %d/%d µs".format(Locale.ROOT, fps, p95Us, p99Us) +
-        "\nVideo/PCM ${output.toULong().toString(16)} • machine ${machine.toULong().toString(16)}\nSave check ${if (savesOk) "passed" else "failed"}\n$workload"
+    fun measurements() = "Synthetic JNI • %.2f fps • p95/p99 %d/%d µs".format(Locale.ROOT, fps, p95Us, p99Us) +
+        "\nTimed work $timedNs ns • Video/PCM ${output.toULong().toString(16)} • machine ${machine.toULong().toString(16)}"
+
+    fun summary() = measurements() + "\nSave check ${if (savesOk) "passed" else "failed"}\n$workload\nWorkload SHA-256 $workloadDigest"
 }
 
 /** A private native handle serialized across benchmark and save probes. Never touches gameplay. */
@@ -118,7 +123,7 @@ internal object DiagnosticProbe {
         times.sort()
         val workload = "ARM demo v1 • $WARMUP+$SAMPLES • A 4/8 • RGB565 + PCM • $budget steps\n${fixture.digestHex()}"
         val id = if (sampleVideo) "$workload + video diagnostics every 30 frames" else workload
-        return ProbeResult(id, SAMPLES * 1e9 / times.sum(),
+        return ProbeResult(id, times.sum(),
             times[(95 * SAMPLES - 1) / 100] / 1000, times[(99 * SAMPLES - 1) / 100] / 1000,
             result.first, checkSaves(cache), result.second)
     }
