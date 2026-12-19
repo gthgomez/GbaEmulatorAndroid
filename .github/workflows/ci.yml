@@ -1,338 +1,48 @@
-name: ci
-
+name: Signed development delivery 10071
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-    inputs:
-      operation:
-        description: Build both engine variants or replay a recorded pair
-        type: choice
-        options: [build, replay, delivery]
-        default: build
-      display_profile:
-        description: Disposable emulator display for replay or delivery
-        type: choice
-        options: [standard, tall, tablet]
-        default: standard
-      tag:
-        description: Development prerelease tag (delivery only)
-        required: false
-      seed_sha256:
-        description: Signed previous APK checksum (delivery only)
-        required: false
-      run_id:
-        description: Source CI run containing the packaged APKs
-        required: false
-      artifact_id:
-        description: APK pair artifact from that run
-        required: false
-      app_sha256:
-        description: Independently recorded application SHA-256
-        required: false
-      test_sha256:
-        description: Independently recorded instrumentation SHA-256
-        required: false
-
 permissions:
-  contents: read
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.operation || github.event_name }}-${{ inputs.display_profile || 'standard' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
+  actions: read
+  contents: write
 jobs:
-  build-and-test:
-    if: github.event_name != 'workflow_dispatch' || inputs.operation == 'build'
-    name: Build + unit tests
+  publish:
+    if: github.ref == 'refs/heads/codex/distribute-10071' && github.repository == 'gthgomez/GbaEmulatorAndroid'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - qualification: locked
-            engine_revision: ''
-          - qualification: development
-            engine_revision: f983b9c07e78acc72cbc7eb71d44624fbb048f12
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Check core qualification negative controls
-        run: python3 tools/test-bootstrap-core.py
-
-      - name: Reject missing or damaged upgrade backups
-        run: python3 -B tools/test-process-recovery.py
-
-      - name: Test APK identity and ELF qualification checks
-        run: python3 tools/test_android_apk_qualification.py
-
-      - name: Bootstrap locked core engine
-        if: ${{ matrix.qualification == 'locked' }}
-        id: core
-        run: |
-          core_path="$(python3 tools/bootstrap-core.py --dest "$GITHUB_WORKSPACE/deps/GBA_Emulator")"
-          printf '%s\n' "path=$core_path" >> "$GITHUB_OUTPUT"
-
-      - name: Check out explicit immutable development engine
-        if: ${{ matrix.qualification == 'development' }}
-        id: core-dev
-        env:
-          ENGINE_REVISION: ${{ matrix.engine_revision }}
-        run: |
-          set -euo pipefail
-          [[ "$ENGINE_REVISION" =~ ^[0-9a-f]{40}$ ]]
-          core_path="$GITHUB_WORKSPACE/deps/GBA_Emulator"
-          mkdir -p "$core_path"
-          git -C "$core_path" init --quiet
-          git -C "$core_path" remote add origin https://github.com/gthgomez/GBA_Emulator.git
-          git -C "$core_path" fetch --quiet --depth=1 origin "$ENGINE_REVISION"
-          git -C "$core_path" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$core_path" rev-parse HEAD)" = "$ENGINE_REVISION"
-          printf '%s\n' "path=$core_path" >> "$GITHUB_OUTPUT"
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Add preinstalled sdkmanager to PATH
-        run: echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-
-      - name: Install SDK components
-        run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Bind application to checkout and allocate update version
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          echo "GBA_APP_REVISION=$GITHUB_SHA" >> "$GITHUB_ENV"
-          echo "GBA_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
-
-      - name: Build and run unit tests
-        env:
-          GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
-          GBA_CORE_OVERRIDE: ${{ matrix.qualification == 'development' && steps.core-dev.outputs.path || '' }}
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
-
-      - name: Identify APKs and verify both native ABIs
-        env:
-          CORE_PATH: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
-          ENGINE_REVISION: ${{ matrix.engine_revision }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/android-qualification"
-          app_apk=app/build/outputs/apk/debug/app-debug.apk
-          test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          test -s "$app_apk"
-          test -s "$test_apk"
-          lock_revision="$(python3 -c 'import json; print(json.load(open("core.lock.json"))["core"]["commit"])')"
-          core_revision="$(git -C "$CORE_PATH" rev-parse HEAD)"
-          if [[ '${{ matrix.qualification }}' == development ]]; then
-            test "$core_revision" = "$ENGINE_REVISION"
-            test -z "$(git -C "$CORE_PATH" status --porcelain --untracked-files=all)"
-            qualification=development
-          else
-            test "$core_revision" = "$lock_revision"
-            qualification=locked
-          fi
-          python3 tools/android_apk_qualification.py "$app_apk" "$core_revision" "$qualification" "$lock_revision"
-          python3 tools/verify-jni.py "$app_apk"
-          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
-          "$aapt" dump badging "$app_apk" > "$RUNNER_TEMP/package.txt"
-          grep -F "package: name='com.gba.emulator.shell.debug' versionCode='$GBA_VERSION_CODE'" "$RUNNER_TEMP/package.txt"
-          unzip -p "$app_apk" 'classes*.dex' | grep -aF "$GITHUB_SHA" > /dev/null
-          cp "$app_apk" "$RUNNER_TEMP/android-qualification/"
-          cp "$test_apk" "$RUNNER_TEMP/android-qualification/"
-          (
-            cd "$RUNNER_TEMP/android-qualification"
-            sha256sum app-debug.apk app-debug-androidTest.apk > SHA256SUMS
-          )
-          app_certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$app_apk" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2}')"
-          test_certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$test_apk" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2}')"
-          test -n "$app_certificate"
-          test "$app_certificate" = "$test_certificate"
-          printf 'app_commit=%s\ncore_commit=%s\ncore_qualification=%s\ncore_lock=%s\napp_signer_sha256=%s\n' "$GITHUB_SHA" "$core_revision" "$qualification" "$lock_revision" "$app_certificate" > "$RUNNER_TEMP/android-qualification/BUILD-IDENTITY.txt"
-          head -1 "$RUNNER_TEMP/package.txt" >> "$RUNNER_TEMP/android-qualification/BUILD-IDENTITY.txt"
-          cat "$RUNNER_TEMP/android-qualification/"{BUILD-IDENTITY.txt,SHA256SUMS} >> "$GITHUB_STEP_SUMMARY"
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$app_apk"
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$test_apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$app_apk" > "$RUNNER_TEMP/android-qualification/APP-SIGNING-CERTIFICATE.txt"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$test_apk" > "$RUNNER_TEMP/android-qualification/TEST-SIGNING-CERTIFICATE.txt"
-
-      - name: Publish installable APK qualification artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apks-${{ matrix.qualification }}-${{ github.sha }}
-          path: ${{ runner.temp }}/android-qualification/
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Build lower-version seed from the previous hosted baseline
-        env:
-          GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
-          GBA_CORE_OVERRIDE: ${{ matrix.qualification == 'development' && steps.core-dev.outputs.path || '' }}
-        run: |
-          git fetch --depth=1 origin 6b2c586b9bc355f32a8b0f01e4bec9bdf05f563f
-          git worktree add --detach "$RUNNER_TEMP/seed" FETCH_HEAD
-          cd "$RUNNER_TEMP/seed"
-          ./gradlew --no-daemon :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/seed.apk"
-
-      - name: Enable hosted KVM access
-        run: |
-          sudo chown "$USER":kvm /dev/kvm
-          ls -l /dev/kvm
-
-      - name: Run uploaded APK runtime, persistence, and system picker tests
-        uses: reactivecircus/android-emulator-runner@v2
-        id: android-runtime
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_2
-          emulator-boot-timeout: 300
-          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/run-apk-instrumentation.sh --upgrade
-
-      - name: Preserve per-test instrumentation results
-        if: ${{ !cancelled() && (steps.android-runtime.outcome == 'success' || steps.android-runtime.outcome == 'failure') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-runtime-${{ matrix.qualification }}-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/android-qualification/instrumentation-results.txt
-            ${{ runner.temp }}/android-qualification/process-save-results.txt
-            ${{ runner.temp }}/android-qualification/upgrade-results.txt
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Collect emulator diagnostics after a runtime failure
-        if: ${{ failure() && steps.android-runtime.outcome == 'failure' }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/android-emulator-diagnostics"
-          timeout 10s adb devices -l > "$RUNNER_TEMP/android-emulator-diagnostics/devices.txt" 2>&1 || true
-          if grep -qE '^emulator-[0-9]+[[:space:]]+device([[:space:]]|$)' "$RUNNER_TEMP/android-emulator-diagnostics/devices.txt"; then
-            timeout 15s adb -e logcat -d -b all -t 2500 > "$RUNNER_TEMP/android-emulator-diagnostics/logcat.txt" 2>&1 || true
-          fi
-          cp "$RUNNER_TEMP/android-qualification/instrumentation-results.txt" "$RUNNER_TEMP/android-emulator-diagnostics/" 2>/dev/null || true
-          find "$HOME/.android/avd" -type f -name '*.log' -exec cp --parents {} "$RUNNER_TEMP/android-emulator-diagnostics/" \; 2>/dev/null || true
-          df -h > "$RUNNER_TEMP/android-emulator-diagnostics/disk.txt"
-
-      - name: Upload emulator failure diagnostics
-        if: ${{ failure() && steps.android-runtime.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-emulator-diagnostics-${{ matrix.qualification }}-${{ github.sha }}
-          path: ${{ runner.temp }}/android-emulator-diagnostics/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  audio-queue:
-    if: github.event_name != 'workflow_dispatch' || inputs.operation == 'build'
-    name: Native audio queue (${{ matrix.sanitizer }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        sanitizer: [address,undefined, thread]
     steps:
       - uses: actions/checkout@v7
-      - name: Compile and exercise the PCM queue
-        env:
-          SANITIZER: ${{ matrix.sanitizer }}
-        run: |
-          clang++ -std=c++17 -Wall -Wextra -Werror -O1 -g -pthread \
-            -fno-omit-frame-pointer -fno-sanitize-recover=all -fsanitize="$SANITIZER" \
-            -Iapp/src/main/cpp app/src/test/cpp/stereo_pcm_queue_test.cpp -o "$RUNNER_TEMP/stereo-pcm-queue"
-          "$RUNNER_TEMP/stereo-pcm-queue"
-
-  replay-packages:
-    if: github.event_name == 'workflow_dispatch' && inputs.operation != 'build'
-    name: Replay a previously packaged APK pair (${{ inputs.display_profile }})
-    env:
-      GBA_AVD_PROFILE: ${{ inputs.display_profile }}
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Validate replay source and expected hashes
-        env:
-          OPERATION: ${{ inputs.operation }}
-          RUN: ${{ inputs.run_id }}
-          ARTIFACT: ${{ inputs.artifact_id }}
-          TAG: ${{ inputs.tag }}
-          SEED: ${{ inputs.seed_sha256 }}
-          APP: ${{ inputs.app_sha256 }}
-          TEST: ${{ inputs.test_sha256 }}
-        run: |
-          [[ "$APP" =~ ^[0-9a-f]{64}$ && "$TEST" =~ ^[0-9a-f]{64}$ ]]
-          if [[ "$OPERATION" == replay ]]; then
-            [[ "$RUN" =~ ^[0-9]+$ && "$ARTIFACT" =~ ^[0-9]+$ ]]
-          else
-            [[ "$OPERATION" == delivery && "$TAG" =~ ^dev-[0-9]+-[0-9a-f]{7,40}$ && "$SEED" =~ ^[0-9a-f]{64}$ ]]
-          fi
       - uses: actions/download-artifact@v4
-        if: inputs.operation == 'replay'
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.run_id }}
-          artifact-ids: ${{ inputs.artifact_id }}
+          run-id: 50519513500
+          artifact-ids: 17321863683
           merge-multiple: true
-          path: ${{ runner.temp }}/replay-source
-      - name: Check published development pair and previous signed version
-        if: inputs.operation == 'delivery'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          SEED: ${{ inputs.seed_sha256 }}
+          path: ${{ runner.temp }}/new
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50513670399
+          artifact-ids: 17320121974
+          merge-multiple: true
+          path: ${{ runner.temp }}/old
+      - name: Reproduce the reviewed signatures and verify all six hashes
         run: |
-          gh release download "$TAG" -p app-debug.apk -p app-debug-androidTest.apk -p seed.apk -D "$RUNNER_TEMP/replay-source"
-          cd "$RUNNER_TEMP/replay-source"
-          printf '%s  seed.apk\n' "$SEED" | sha256sum --strict --check
-          for apk in seed.apk app-debug.apk app-debug-androidTest.apk; do
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/pair"
+          cd "$RUNNER_TEMP/pair"
+          cp ../new/app-debug.apk ../new/app-debug-androidTest.apk .
+          cp ../old/app-debug.apk seed.apk
+          sha256sum -c "$GITHUB_WORKSPACE/SOURCE-SHA256SUMS"
+          git apply -p2 "$GITHUB_WORKSPACE/development-signatures.patch"
+          sha256sum -c "$GITHUB_WORKSPACE/SHA256SUMS"
+          for apk in *.apk; do
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" |
               grep -Fx 'Signer #1 certificate SHA-256 digest: 2224aa38181515b230f27eb195327a2173a8dafd5eae7896d26cabe47e66ddfc'
           done
-          mv seed.apk "$RUNNER_TEMP/seed.apk"
-      - name: Bind the supplied pair to its independent hashes
+      - name: Create only the reviewed prerelease on the verified main revision
         env:
-          APP_SHA: ${{ inputs.app_sha256 }}
-          TEST_SHA: ${{ inputs.test_sha256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$APP_SHA" =~ ^[a-f0-9]{64}$ && "$TEST_SHA" =~ ^[a-f0-9]{64}$ ]]
-          cd "$RUNNER_TEMP/replay-source"
-          printf '%s  %s\n' "$APP_SHA" app-debug.apk "$TEST_SHA" app-debug-androidTest.apk | sha256sum --strict --check
-          mkdir "$RUNNER_TEMP/android-qualification"
-          cp app-debug.apk app-debug-androidTest.apk "$RUNNER_TEMP/android-qualification/"
-          sudo chown "$USER":kvm /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_2
-          emulator-boot-timeout: 300
-          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/run-apk-instrumentation.sh ${{ inputs.operation == 'delivery' && '--upgrade' || '--lifecycle' }}
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: replay-${{ github.run_id }}-${{ inputs.artifact_id }}
-          path: |
-            ${{ runner.temp }}/android-qualification/instrumentation-results.txt
-            ${{ runner.temp }}/android-qualification/process-save-results.txt
-            ${{ runner.temp }}/android-qualification/upgrade-results.txt
-          if-no-files-found: warn
+          gh release create dev-10071-4a08276997d2 "$RUNNER_TEMP"/pair/*.apk SHA256SUMS PROVENANCE.txt --target 4a08276997d2a106403233305efd449f23bd18e6 --prerelease --title "Android development 10071 · ARM64 and x86-64" --notes-file RELEASE.md

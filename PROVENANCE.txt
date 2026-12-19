@@ -1,0 +1,16 @@
+Development prerelease for com.gba.emulator.shell.debug
+Version code 10071
+Android 4a08276997d2a106403233305efd449f23bd18e6
+Development engine f983b9c07e78acc72cbc7eb71d44624fbb048f12
+Unchanged default lock ed73298b81c80371c0d661fe11c18d987f66d20e
+Hosted build https://github.com/gthgomez/GbaEmulatorAndroid/actions/runs/50519513500
+Archive 17321863683
+Archive digest sha256:f4c97bc2b3510fce4822926980b26f951b739e08d71ff04d69db124113a7e541
+CI pair before isolated development signing
+8ea620756071947f889ec214bcf988cea532335e1860538f2e2e089697e7828c  app-debug.apk
+61baef667e46526073e507856fa861b895aa42202f0c457eac1018df9095cd1a  app-debug-androidTest.apk
+All non-signature ZIP entries checked for identical payloads.
+Distribution certificate SHA-256 2224aa38181515b230f27eb195327a2173a8dafd5eae7896d26cabe47e66ddfc
+Test-only previous version 10058 / 70d9db44c96959e51eebb342a2933335b7a934c1
+Seed source https://github.com/gthgomez/GbaEmulatorAndroid/actions/runs/50513670399
+Only install app-debug.apk. Preserve cartridge backups before updating.
