@@ -97,7 +97,19 @@ class LibraryDocumentTest {
             val output = ByteArrayOutputStream()
             val image = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
             assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, output))
-            fresh.updateCover(id, create(output.toByteArray()))
+            val coverSource = create(output.toByteArray())
+            fresh.updateCover(id, coverSource)
+            resolver.delete(coverSource, null, null)
+            assertNotNull(GameLibrary(context).cover(id))
+            // Both guards must leave the previous thumbnail intact. One image is
+            // valid but too wide, the other starts with a valid PNG and exceeds 4 MiB.
+            val tooWide = Bitmap.createBitmap(8193, 1, Bitmap.Config.ARGB_8888)
+            val widePng = ByteArrayOutputStream()
+            assertTrue(tooWide.compress(Bitmap.CompressFormat.PNG, 100, widePng))
+            val wideUri = create(widePng.toByteArray())
+            assertThrows(IllegalArgumentException::class.java) { fresh.updateCover(id, wideUri) }
+            val largeUri = create(output.toByteArray().copyOf(4 * 1024 * 1024 + 1))
+            assertThrows(java.io.IOException::class.java) { fresh.updateCover(id, largeUri) }
             assertTrue(checkNotNull(fresh.cover(id)).width in 1..192)
             assertTrue(runCatching { fresh.updateCover(id, moved) }.isFailure)
             assertNotNull(fresh.cover(id))
