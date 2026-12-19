@@ -75,7 +75,7 @@ internal object DiagnosticProbe {
         false
     }
 
-    @Synchronized fun run(cache: File, progress: (Int) -> Unit): ProbeResult {
+    @Synchronized fun run(cache: File, sampleVideo: Boolean = false, progress: (Int) -> Unit): ProbeResult {
         val fixture = SyntheticRom.build12ByteTestRom()
         val pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
         val audio = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
@@ -95,6 +95,11 @@ internal object DiagnosticProbe {
                 check(frame.hasFreshVideo && frame.unsupportedSteps == 0)
                 GbaRuntimeBridge.copyFramebuffer(handle, pixels)
                 val length = GbaRuntimeBridge.drainAudioBatch(handle, audio)
+                // Exercise the debug gameplay readback at its normal cadence in
+                // qualification runs. Keep the interactive baseline unchanged.
+                if (sampleVideo && (index == 0 || (index + 1) % 30 == 0)) {
+                    check(checkNotNull(GbaRuntimeBridge.getVideoDiagnostics(handle)).nonZeroPixelCount > 0)
+                }
                 if (index >= WARMUP) times[index - WARMUP] = System.nanoTime() - start
                 if (index == 0) check(GbaRuntimeBridge.pixel(handle, 0, 0) == 0x1234 && length >= 6)
                 check(length == frame.audioSamples * 2 && pixels.all { it == 0xa464.toShort() })
@@ -112,7 +117,8 @@ internal object DiagnosticProbe {
         progress(WARMUP + SAMPLES)
         times.sort()
         val workload = "ARM demo v1 • $WARMUP+$SAMPLES • A 4/8 • RGB565 + PCM • $budget steps\n${fixture.digestHex()}"
-        return ProbeResult(workload, SAMPLES * 1e9 / times.sum(),
+        val id = if (sampleVideo) "$workload + video diagnostics every 30 frames" else workload
+        return ProbeResult(id, SAMPLES * 1e9 / times.sum(),
             times[(95 * SAMPLES - 1) / 100] / 1000, times[(99 * SAMPLES - 1) / 100] / 1000,
             result.first, checkSaves(cache), result.second)
     }

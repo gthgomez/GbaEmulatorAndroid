@@ -27,7 +27,29 @@ class DiagnosticProbeTest {
             DiagnosticProbe.run(cache) { if (it == 2) throw CancellationException() }
         }
         val a = DiagnosticProbe.run(cache) {}
+        val withVideo = List(2) { DiagnosticProbe.run(cache, sampleVideo = true) {} }
         val b = DiagnosticProbe.run(cache) {}
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for ((i, result) in (listOf(a) + withVideo + b).withIndex()) {
+            assertTrue(result.savesOk)
+            assertEquals(a.output, result.output)
+            assertEquals(a.machine, result.machine)
+            instrumentation.sendStatus(2, android.os.Bundle().apply {
+                putString("synthetic", "trial=$i video=${i in 1..2} fps=${result.fps} " +
+                    "p95us=${result.p95Us} p99us=${result.p99Us} output=${result.output} machine=${result.machine}")
+            })
+        }
+        assertEquals(withVideo.first().workload, withVideo.last().workload)
+        assertTrue(a.workload != withVideo.first().workload)
+        val before = android.os.Debug.getNativeHeapAllocatedSize()
+        repeat(32) {
+            val runtime = RuntimeSelfTest.run()
+            assertTrue(runtime.summary, runtime.passed)
+        }
+        val delta = android.os.Debug.getNativeHeapAllocatedSize() - before
+        instrumentation.sendStatus(2, android.os.Bundle().apply {
+            putString("lifecycle", "32 create/load/step/destroy cycles, process native heap delta bytes=$delta")
+        })
         assertTrue(a.savesOk && b.savesOk)
         assertTrue(a.fps > 0 && a.p95Us in 1..a.p99Us)
         assertEquals(a.workload, b.workload)
