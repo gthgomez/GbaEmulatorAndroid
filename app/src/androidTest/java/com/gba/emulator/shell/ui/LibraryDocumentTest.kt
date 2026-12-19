@@ -10,6 +10,9 @@ import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import com.gba.emulator.shell.CartridgeMetadata
+import com.gba.emulator.shell.CartridgeSaveIdentity
+import com.gba.emulator.shell.CartridgeSaveStore
 import com.gba.emulator.shell.SyntheticRom
 import org.junit.Assert.*
 import org.junit.Test
@@ -50,6 +53,9 @@ class LibraryDocumentTest {
             val original = create(bytes)
             val game = shelf.readGame(original, null).getOrThrow()
             val id = game.sha256
+            val identity = CartridgeSaveIdentity(id, CartridgeMetadata.SaveType.Sram32k)
+            val progress = ByteArray(identity.sizeBytes) { (it % 251).toByte() }
+            CartridgeSaveStore(dir).write(identity, progress, null)
             shelf.rememberGame(game, original)
             shelf.favorite(shelf.games().single())
             shelf.played(id, 1200)
@@ -70,6 +76,7 @@ class LibraryDocumentTest {
             val fresh = GameLibrary(context)
             val relinked = fresh.games().single()
             assertEquals(moved.toString(), relinked.uri)
+            assertArrayEquals(progress, CartridgeSaveStore(dir).read(identity.copy(romSha256 = relinked.id)))
             assertEquals(1200L, relinked.playedMillis)
             assertTrue(relinked.favorite)
             assertTrue(relinked.lastPlayed > 0L)
