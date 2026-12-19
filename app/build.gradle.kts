@@ -3,6 +3,27 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val coreOverride = providers.environmentVariable("GBA_CORE_OVERRIDE").orNull?.takeIf { it.isNotBlank() }
+val coreEnvironment = providers.environmentVariable("GBA_EMULATOR_ROOT").orNull?.takeIf { it.isNotBlank() }
+val coreBootstrap = rootProject.file("tools/bootstrap-core.py")
+val localPinnedCore = rootProject.file("deps/GBA_Emulator")
+val localPinnedCoreExists = localPinnedCore.resolve(".git").exists()
+val coreDevelopment = coreOverride != null || (coreEnvironment == null && !localPinnedCoreExists)
+val coreSource = when {
+    coreOverride != null -> rootProject.file(coreOverride)
+    coreEnvironment != null -> rootProject.file(coreEnvironment)
+    localPinnedCoreExists -> localPinnedCore
+    else -> rootProject.file("../GBA_Emulator")
+}
+val verifyGbaCore by tasks.registering(Exec::class) {
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    val args = listOf(python, coreBootstrap.absolutePath, "--build-identity", "--dest", coreSource.absolutePath)
+    commandLine(if (coreDevelopment) args + "--development" else args)
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(verifyGbaCore)
+}
+
 android {
     namespace = "com.gba.emulator.shell"
     compileSdk = 36
@@ -12,7 +33,10 @@ android {
         applicationId = "com.gba.emulator.shell"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = providers.environmentVariable("GBA_VERSION_CODE").orNull?.toInt() ?: 1
+        val revision = providers.environmentVariable("GBA_APP_REVISION").orNull ?: "local"
+        require(revision == "local" || revision.matches(Regex("[0-9a-f]{40}")))
+        buildConfigField("String", "APP_REVISION", "\"$revision\"")
         versionName = "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -21,7 +45,9 @@ android {
                 cppFlags += listOf("-std=c++17")
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
-                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                    "-DGBA_CORE_ROOT=${coreSource.invariantSeparatorsPath}",
+                    "-DGBA_CORE_DEVELOPMENT=$coreDevelopment",
                 )
             }
         }
@@ -91,4 +117,6 @@ dependencies {
     implementation(libs.oboe)
 
     testImplementation(libs.junit)
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

@@ -33,9 +33,21 @@ class ApuAudioEngineTest {
         @Volatile
         var lastPlaybackRate: Float? = null
 
-        override fun startStream(): Boolean {
+        var failed = false
+        var canStart = true
+
+        var counters: ApuAudioEngine.Metrics? = null
+        override fun metrics() = counters
+
+        override fun streamFailed() = failed
+
+        override fun startStream(steadyMusic: Boolean, rate: Float): Boolean {
             enter()
             startCalls.incrementAndGet()
+            if (!canStart) return false
+            failed = false
+            lastSteadyMusic = steadyMusic
+            lastPlaybackRate = rate
             return true
         }
 
@@ -48,9 +60,10 @@ class ApuAudioEngineTest {
             lastPlaybackRate = null
         }
 
-        override fun enqueue(samples: ShortArray, size: Int) {
+        override fun enqueue(samples: ShortArray, size: Int): Boolean {
             enter()
             enqueueCalls.incrementAndGet()
+            return !failed
         }
 
         override fun availableFrames(): Int {
@@ -88,13 +101,12 @@ class ApuAudioEngineTest {
     }
 
     @Test
-    fun startPrerollsSilenceAndStopTearsDownStream() {
+    fun stopTearsDownStreamAndAllowsRestart() {
         val driver = FakeDriver()
         val engine = ApuAudioEngine(driver)
 
         assertTrue(engine.start())
         assertEquals(1, driver.startCalls.get())
-        assertTrue("start() must pre-roll silence", driver.enqueueCalls.get() >= 1)
 
         engine.stop()
         assertEquals(1, driver.stopCalls.get())
@@ -166,6 +178,25 @@ class ApuAudioEngineTest {
     }
 
     @Test
+    fun failedReopenCanBeRetriedWithoutEnqueueingIntoClosedStream() {
+        val driver = FakeDriver()
+        val engine = ApuAudioEngine(driver)
+        assertTrue(engine.start())
+        driver.failed = true
+        driver.canStart = false
+        assertFalse(engine.start())
+        assertEquals(1, driver.stopCalls.get())
+        engine.enqueueBatch(ShortArray(4))
+        assertEquals(0, driver.enqueueCalls.get())
+        driver.canStart = true
+        assertTrue(engine.start())
+        assertEquals(3, driver.startCalls.get())
+        assertEquals(2L, engine.framesWithoutStream)
+        engine.enqueueBatch(ShortArray(4))
+        assertEquals(1, driver.enqueueCalls.get())
+    }
+
+    @Test
     fun enqueueBatchRejectsOddShortCount() {
         val driver = FakeDriver()
         val engine = ApuAudioEngine(driver)
@@ -176,5 +207,29 @@ class ApuAudioEngineTest {
         } catch (expected: IllegalArgumentException) {
             // expected
         }
+    }
+
+    @Test
+    fun duplicateStartAndReopenKeepOneStreamAndCumulativeDropouts() {
+        val driver = FakeDriver()
+        val engine = ApuAudioEngine(driver)
+        engine.beginMeasurement()
+        assertTrue(engine.start())
+        assertTrue(engine.start())
+        assertEquals(1, driver.startCalls.get())
+        driver.counters = ApuAudioEngine.Metrics(1, 0, 3, 600, 2, 14, 0, 0)
+        driver.failed = true
+        assertTrue(engine.start())
+        assertEquals(2, driver.startCalls.get())
+        assertEquals(1, driver.stopCalls.get())
+        driver.counters = ApuAudioEngine.Metrics(2, 1, 1, 12, 0, 0, 0, 0)
+        assertEquals(4L, engine.totals().underruns)
+        assertEquals(2L, engine.totals().overflows)
+        engine.stop()
+        engine.stop()
+        assertEquals(2, driver.stopCalls.get())
+        assertEquals(4L, engine.totals().underruns)
+        engine.beginMeasurement()
+        assertEquals(0L, engine.totals().underruns)
     }
 }

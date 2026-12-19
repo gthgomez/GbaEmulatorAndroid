@@ -1,20 +1,16 @@
 package com.gba.emulator.shell.ui
 
-import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DarkMode
@@ -22,28 +18,27 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gba.emulator.shell.BridgeSelfTest
 import com.gba.emulator.shell.BuildConfig
-import com.gba.emulator.shell.CartridgeMetadata
 import com.gba.emulator.shell.EmulatorSession
 import com.gba.emulator.shell.GbaRuntimeBridge
 import com.gba.emulator.shell.PersistenceSelfTest
@@ -53,8 +48,10 @@ import com.gba.emulator.shell.RomLoader
 import com.gba.emulator.shell.RomValidator
 import com.gba.emulator.shell.RomVideoSelfTest
 import com.gba.emulator.shell.RuntimeSelfTest
+import com.gba.emulator.shell.SaveRecoveryCatalog
 import com.gba.emulator.shell.SaveRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,7 +66,6 @@ fun GbaEmulatorScreen(
     onResumePlay: () -> Unit,
 ) {
     val context = LocalContext.current
-    val readyMessage = stringResource(R.string.status_ready)
     val passFormat = stringResource(R.string.status_pass)
     val failFormat = stringResource(R.string.status_fail)
     val passFramebufferFormat = stringResource(R.string.status_pass_framebuffer)
@@ -80,15 +76,35 @@ fun GbaEmulatorScreen(
     val saveStateLoadedFormat = stringResource(R.string.status_save_state_loaded)
     val persistenceIoFailedFormat = stringResource(R.string.status_persistence_io_failed)
     val persistenceImportFailedFormat = stringResource(R.string.status_persistence_import_failed)
-    val noRomLoadedMessage = stringResource(R.string.status_no_rom_loaded)
     val scope = rememberCoroutineScope()
 
-    var statusText by remember(readyMessage) { mutableStateOf(readyMessage) }
+    val library = remember(context) { GameLibrary(context) }
+    var statusText by remember { mutableStateOf("") }
+    var checkpointRom by rememberSaveable { mutableStateOf<String?>(null) }
+    var transferRom by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun takeTransferGame(uri: Uri?): String? {
+        val expected = transferRom
+        transferRom = null
+        if (uri == null) return null
+        if (expected == null || expected != session.loadedRom?.sha256) {
+            statusText = "Game changed. Select your game and try the transfer again."
+            return null
+        }
+        return expected
+    }
+
     var running by remember { mutableStateOf(false) }
-    var romLoaded by remember { mutableStateOf(false) }
-    var lastMetadata by remember { mutableStateOf<CartridgeMetadata?>(null) }
-    var suggestedSaveName by remember { mutableStateOf("game.sav") }
-    var suggestedStateName by remember { mutableStateOf("game.gbss") }
+    val initialName = session.loadedRom?.displayName?.substringBeforeLast('.') ?: "game"
+    var romLoaded by remember { mutableStateOf(session.loadedRom != null) }
+    var recoveryRomSha by rememberSaveable {
+        mutableStateOf(session.recoverableRomSha256 ?: session.loadedRom?.sha256)
+    }
+    var damagedRomSha by rememberSaveable { mutableStateOf(session.recoverableRomSha256) }
+    var lastMetadata by remember { mutableStateOf(session.getCartridgeMetadata()) }
+    var suggestedSaveName by remember { mutableStateOf("$initialName.gbsv") }
+    var suggestedStateName by remember { mutableStateOf("$initialName.gbss") }
+    var confirmLegacyImport by remember { mutableStateOf(false) }
     var framebufferBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var devToolsExpanded by remember { mutableStateOf(false) }
 
@@ -98,8 +114,10 @@ fun GbaEmulatorScreen(
 
     fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
         romLoaded = true
+        recoveryRomSha = loaded.sha256
+        damagedRomSha = null
         val baseName = loaded.displayName.substringBeforeLast('.').ifEmpty { "game" }
-        suggestedSaveName = "$baseName.sav"
+        suggestedSaveName = "$baseName.gbsv"
         suggestedStateName = "$baseName.gbss"
         lastMetadata = session.getCartridgeMetadata()
         val saveHint = saveHintLabels[loaded.validation.saveTypeHint] ?: loaded.validation.saveTypeHint.name
@@ -109,69 +127,136 @@ fun GbaEmulatorScreen(
             loaded.sizeBytes,
             saveHint,
         )
-        onPlayRom(loaded)
+        if (checkpointRom == null) onPlayRom(loaded)
     }
 
-    fun loadRomBytes(loadResult: Result<RomLoader.LoadedRom>) {
+    fun loadGame(uri: Uri? = null, expected: String? = null) {
+        if (running) return
         running = true
         framebufferBitmap = null
         statusText = context.getString(R.string.status_rom_loading)
         scope.launch {
             try {
-                if (!isActive) {
+                val result = withContext(Dispatchers.IO) {
+                    if (uri == null) PushedRomLoader.load(context) else library.readGame(uri, expected)
+                }
+                val loaded = result.getOrElse { error ->
+                    val detail = if (expected != null) {
+                        "File changed or unavailable. Use Relink game to select the original ROM."
+                    } else error.message ?: "unknown"
+                    statusText = context.getString(R.string.status_rom_load_failed, detail)
                     return@launch
                 }
-                loadResult.fold(
-                    onSuccess = { loaded ->
-                        val status = withContext(Dispatchers.Default) {
-                            session.loadRom(loaded)
-                        }
-                        if (!isActive) {
-                            return@fold
-                        }
-                        if (status == GbaRuntimeBridge.RuntimeStatus.Ok) {
-                            withContext(Dispatchers.Main) {
-                                applyLoadedRom(loaded)
-                            }
-                        } else {
-                            romLoaded = false
-                            lastMetadata = null
-                            statusText = context.getString(R.string.status_rom_rejected)
-                        }
-                    },
-                    onFailure = { error ->
-                        statusText = context.getString(
-                            R.string.status_rom_load_failed,
-                            error.message ?: "unknown",
-                        )
-                    },
-                )
+                val active = session.loadedRom?.sha256 == loaded.sha256
+                val accepted = withContext(Dispatchers.IO) {
+                    val ok = active || session.loadRom(loaded) == GbaRuntimeBridge.RuntimeStatus.Ok
+                    if (ok && uri != null) {
+                        if (!android.provider.DocumentsContract.isTreeUri(uri)) library.retain(uri)
+                        library.rememberGame(loaded, uri)
+                    }
+                    ok
+                }
+                if (!accepted) {
+                    statusText = context.getString(R.string.status_rom_rejected)
+                    return@launch
+                }
+                checkpointRom = if (!active && withContext(Dispatchers.IO) { session.hasCheckpoint() }) {
+                    loaded.sha256
+                } else null
+                applyLoadedRom(loaded)
+            } catch (error: java.io.IOException) {
+                damagedRomSha = session.recoverableRomSha256
+                recoveryRomSha = damagedRomSha ?: session.loadedRom?.sha256
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
             } finally {
                 running = false
             }
         }
+    }
+
+    if (checkpointRom != null && checkpointRom == session.loadedRom?.sha256 && !running) {
+        AlertDialog(
+            onDismissRequest = { checkpointRom = null },
+            title = { Text("Resume checkpoint?") },
+            text = { Text("Resume where you stopped or start from the cartridge. Starting from the cartridge may replace your automatic checkpoint on the next pause.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = checkpointRom ?: return@TextButton
+                    checkpointRom = null
+                    running = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { session.resumeCheckpoint(id) }
+                            onResumePlay()
+                        } catch (error: Exception) {
+                            statusText = "Checkpoint unavailable. ${error.message.orEmpty()}"
+                        } finally {
+                            running = false
+                        }
+                    }
+                }) { Text("Resume") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    checkpointRom = null
+                    onResumePlay()
+                }) { Text("Use cartridge") }
+            },
+        )
     }
 
     val exportSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
+        val id = takeTransferGame(uri) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             running = true
             try {
-                val bytes = withContext(Dispatchers.Default) { session.exportCartridgeSave() }
-                if (bytes == null || bytes.isEmpty()) {
+                val document = withContext(Dispatchers.IO) { session.exportCartridgeSaveFile(expectedRomSha256 = id) }
+                if (document == null || document.bytes.isEmpty()) {
                     statusText = noSaveDataMessage
                     return@launch
                 }
                 val writeResult = withContext(Dispatchers.IO) {
-                    SaveRepository.writeBytesWithBackup(context, uri, bytes)
+                    SaveRepository.writeBytesWithBackup(context, uri, document.bytes, document.romSha256, SaveRepository.Kind.Cartridge)
                 }
                 writeResult.fold(
                     onSuccess = {
-                        statusText = saveExportedFormat.format(bytes.size, SaveRepository.sha256Hex(bytes))
+                        statusText = saveExportedFormat.format(document.bytes.size, SaveRepository.sha256Hex(document.bytes))
+                    },
+                    onFailure = { error ->
+                        statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                    },
+                )
+            } catch (error: java.io.IOException) {
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+            } finally {
+                running = false
+            }
+        }
+    }
+
+    fun importCartridgeDocument(uri: Uri?, legacyRaw: Boolean) {
+        val id = takeTransferGame(uri) ?: return
+        if (uri == null) return
+        scope.launch {
+            running = true
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge).mapCatching { bytes ->
+                        // A provider can return after rotation, cancellation or a ROM switch.
+                        ensureActive()
+                        session.importCartridgeSaveFile(bytes, legacyRaw, expectedRomSha256 = id) to bytes
+                    }
+                }
+                imported.fold(
+                    onSuccess = { (status, bytes) ->
+                        statusText = if (status == GbaRuntimeBridge.PersistenceStatus.Ok) {
+                            saveImportedFormat.format(bytes.size, SaveRepository.sha256Hex(bytes))
+                        } else {
+                            persistenceImportFailedFormat.format(status.name)
+                        }
                     },
                     onFailure = { error ->
                         statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
@@ -183,65 +268,138 @@ fun GbaEmulatorScreen(
         }
     }
 
-    val importSaveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+    val importSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        importCartridgeDocument(uri, legacyRaw = false)
+    }
+    val importLegacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        importCartridgeDocument(uri, legacyRaw = true)
+    }
+    if (confirmLegacyImport) {
+        AlertDialog(
+            onDismissRequest = { confirmLegacyImport = false },
+            title = { Text("Import legacy cartridge save") },
+            text = { Text("Raw .sav files contain only cartridge data. Select a save for the current ROM.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLegacyImport = false
+                    transferRom = session.loadedRom?.sha256
+                    importLegacyLauncher.launch(arrayOf("*/*"))
+                }) { Text("Choose .sav") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLegacyImport = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    var recoveryCopies by remember { mutableStateOf<List<SaveRecoveryCatalog.Copy>?>(null) }
+    var recoveryExportRom by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveryExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveryRestoreRom by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportRecoveryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            running = true
-            try {
-                val readResult = withContext(Dispatchers.IO) { SaveRepository.readAllBytes(context, uri) }
-                readResult.fold(
-                    onSuccess = { bytes ->
-                        val importStatus = withContext(Dispatchers.Default) {
-                            session.importCartridgeSave(bytes)
-                        }
-                        if (importStatus == GbaRuntimeBridge.PersistenceStatus.Ok) {
-                            statusText = saveImportedFormat.format(
-                                bytes.size,
-                                SaveRepository.sha256Hex(bytes),
-                            )
-                        } else {
-                            statusText = persistenceImportFailedFormat.format(importStatus.name)
-                        }
-                    },
-                    onFailure = { error ->
-                        statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
-                    },
-                )
-            } finally {
-                running = false
+        val romSha = recoveryExportRom
+        val copyId = recoveryExportId
+        recoveryExportRom = null
+        recoveryExportId = null
+        if (uri != null && romSha != null && copyId != null) {
+            scope.launch {
+                running = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        SaveRepository.exportRecovery(context, uri, romSha, copyId)
+                    }.fold(
+                        onSuccess = { statusText = "Recovery copy exported" },
+                        onFailure = { error ->
+                            statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                        },
+                    )
+                } finally {
+                    running = false
+                }
             }
         }
+    }
+
+    val restoreRecoveryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val romSha = recoveryRestoreRom
+        recoveryRestoreRom = null
+        if (uri != null && romSha != null) {
+            scope.launch {
+                running = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge)
+                            .mapCatching {
+                                ensureActive()
+                                session.recoverCartridge(romSha, it)
+                            }
+                    }.fold(
+                        onSuccess = ::applyLoadedRom,
+                        onFailure = { error ->
+                            statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                        },
+                    )
+                } finally {
+                    running = false
+                }
+            }
+        }
+    }
+
+    recoveryCopies?.let { copies ->
+        AlertDialog(
+            onDismissRequest = { recoveryCopies = null },
+            title = { Text("Save recovery copies") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    copies.forEach { copy ->
+                        TextButton(onClick = {
+                            val romSha = recoveryRomSha ?: return@TextButton
+                            recoveryExportRom = romSha
+                            recoveryExportId = copy.id
+                            recoveryCopies = null
+                            val extension = if (copy.cartridge) "gbsv" else "gbss"
+                            exportRecoveryLauncher.launch("recovered-$extension.$extension")
+                        }) {
+                            Text("${copy.label} · ${copy.size} bytes")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { recoveryCopies = null }) { Text("Close") }
+            },
+        )
     }
 
     val exportSaveStateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
+        val id = takeTransferGame(uri) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             running = true
             try {
-                val bytes = withContext(Dispatchers.Default) { session.encodeSaveState() }
-                if (bytes == null || bytes.isEmpty()) {
+                val document = withContext(Dispatchers.Default) { session.encodeSaveState(expectedRomSha256 = id) }
+                if (document == null || document.bytes.isEmpty()) {
                     statusText = noSaveDataMessage
                     return@launch
                 }
                 val writeResult = withContext(Dispatchers.IO) {
-                    SaveRepository.writeBytesWithBackup(context, uri, bytes)
+                    SaveRepository.writeBytesWithBackup(context, uri, document.bytes, document.romSha256, SaveRepository.Kind.State)
                 }
                 writeResult.fold(
                     onSuccess = {
-                        statusText = saveStateExportedFormat.format(bytes.size)
+                        statusText = saveStateExportedFormat.format(document.bytes.size)
                     },
                     onFailure = { error ->
                         statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
                     },
                 )
+            } catch (error: java.io.IOException) {
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
             } finally {
                 running = false
             }
@@ -251,17 +409,16 @@ fun GbaEmulatorScreen(
     val importSaveStateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
+        val id = takeTransferGame(uri) ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             running = true
             try {
-                val readResult = withContext(Dispatchers.IO) { SaveRepository.readAllBytes(context, uri) }
+                val readResult = withContext(Dispatchers.IO) { SaveRepository.read(context, uri, SaveRepository.Kind.State) }
                 readResult.fold(
                     onSuccess = { bytes ->
-                        val decodeStatus = withContext(Dispatchers.Default) {
-                            session.loadSaveState(bytes)
+                        val decodeStatus = withContext(Dispatchers.IO) {
+                            session.loadSaveState(bytes, expectedRomSha256 = id)
                         }
                         if (decodeStatus == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
                             statusText = saveStateLoadedFormat.format(decodeStatus.name)
@@ -273,36 +430,36 @@ fun GbaEmulatorScreen(
                         statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
                     },
                 )
+            } catch (error: java.io.IOException) {
+                statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
             } finally {
                 running = false
             }
         }
     }
 
-    val openRomLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) {
-            return@rememberLauncherForActivityResult
-        }
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        } catch (_: SecurityException) {
-        }
-        scope.launch {
-            val loadResult = withContext(Dispatchers.IO) {
-                if (!isActive) {
-                    return@withContext Result.failure(IllegalStateException("cancelled"))
-                }
-                RomLoader.load(context, uri)
-            }
-            if (isActive) {
-                loadRomBytes(loadResult)
+    var scanJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    fun scanFolder(uri: Uri) {
+        if (running) return
+        running = true
+        statusText = "Checking .gba files in this folder…"
+        scanJob = scope.launch {
+            try {
+                statusText = withContext(Dispatchers.IO) { library.scan(uri) }
+            } catch (_: Exception) {
+                statusText = if (isActive) "Folder unavailable. Select it again." else "Scan stopped."
+            } finally {
+                running = false
+                scanJob = null
             }
         }
+    }
+
+    val homeScroll = rememberScrollState()
+    LaunchedEffect(statusText, running) {
+        // SAF transfers start below the fold. Keep errors and recovery instructions visible.
+        if (!running && statusText.isNotBlank()) homeScroll.scrollTo(0)
     }
 
     Scaffold(
@@ -311,266 +468,72 @@ fun GbaEmulatorScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
+                .verticalScroll(homeScroll)
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Top),
             horizontalAlignment = Alignment.Start,
         ) {
-            // Hero Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                ),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = FlowframeColors.SkyNeon.copy(alpha = 0.2f),
-                                contentColor = FlowframeColors.SkyNeon,
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "v0.1.0-dev",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        Text(
-                            text = stringResource(R.string.tagline),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    }
-
-                    // Dark Mode Toggle
-                    IconButton(
-                        onClick = {
-                            val nextMode = when (darkModeOverride) {
-                                "system" -> "light"
-                                "light" -> "dark"
-                                else -> "system"
-                            }
-                            onDarkModeOverrideChanged(nextMode)
-                        }
-                    ) {
-                        val icon = when (darkModeOverride) {
-                            "light" -> Icons.Default.LightMode
-                            "dark" -> Icons.Default.DarkMode
-                            else -> Icons.Default.Settings
-                        }
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = "Toggle Dark Mode",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text("Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = {
+                    onDarkModeOverrideChanged(when (darkModeOverride) {
+                        "system" -> "light"
+                        "light" -> "dark"
+                        else -> "system"
+                    })
+                }) {
+                    Icon(when (darkModeOverride) {
+                        "light" -> Icons.Default.LightMode
+                        "dark" -> Icons.Default.DarkMode
+                        else -> Icons.Default.Settings
+                    }, contentDescription = "Theme set to $darkModeOverride. Change theme")
                 }
             }
-
-            // Cartridge Slot / Loaded Card
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize()
-            ) {
-                if (running) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                } else if (!romLoaded) {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(16.dp)
-                            ),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.insert_rom_hint),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = {
-                                    openRomLauncher.launch(arrayOf("application/octet-stream", "*/*"))
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(stringResource(R.string.open_rom))
-                            }
-                        }
-                    }
-                } else {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "GAME BOY ADVANCE CARTRIDGE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                lastMetadata?.let { metadata ->
-                                    SuggestionChip(
-                                        onClick = {},
-                                        label = {
-                                            Text(
-                                                text = stringResource(saveTypeLabelRes(metadata.saveType)),
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                            
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = lastMetadata?.title ?: "Unknown Game",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                lastMetadata?.let { metadata ->
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "CODE: ${metadata.gameCode}",
-                                            style = flowframeMetadataStyle(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "·",
-                                            style = flowframeMetadataStyle(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "MAKER: ${metadata.makerCode}",
-                                            style = flowframeMetadataStyle(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                            Button(
-                                onClick = {
-                                    onResumePlay()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = FlowframeColors.SkyNeon,
-                                    contentColor = FlowframeColors.OnSkyNeon
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(end = 8.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.play_game),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
+            if (statusText.isNotEmpty()) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            if (running) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                scanJob?.let { job ->
+                    TextButton(onClick = { job.cancel() }) { Text("Stop scan") }
                 }
             }
-
-            if (romLoaded && !running) {
-                OutlinedButton(
-                    onClick = {
-                        openRomLauncher.launch(arrayOf("application/octet-stream", "*/*"))
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 8.dp)
+            if (romLoaded) {
+                Button(enabled = !running, onClick = onResumePlay, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.PlayArrow, null)
+                    val action = if (session.isStopped) "Review stop" else "Resume"
+                    Text("$action · ${session.loadedRom?.displayName?.substringBeforeLast('.') ?: lastMetadata?.title}")
+                }
+                lastMetadata?.let { metadata ->
+                    Text(
+                        stringResource(R.string.status_rom_metadata, metadata.title, metadata.gameCode,
+                            metadata.makerCode, stringResource(saveTypeLabelRes(metadata.saveType))),
+                        style = MaterialTheme.typography.bodySmall,
                     )
-                    Text("Change ROM Cartridge")
                 }
             }
+            LibraryShelf(
+                library = library,
+                activeId = session.loadedRom?.sha256,
+                enabled = !running,
+                open = ::loadGame,
+                resume = onResumePlay,
+                scan = ::scanFolder,
+                report = { statusText = it },
+            )
+            if (!running) DiagnosticsCenter()
 
             // Saves & States Card
             Card(
@@ -591,21 +554,23 @@ fun GbaEmulatorScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    
+
+                    StateSlotsButton(session = session, enabled = romLoaded && !running) { onResumePlay() }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = "Cartridge Backup (.sav)",
+                                text = "Cartridge Backup (.gbsv)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Export/Import direct game saves",
+                                text = "Verified backups for the loaded ROM",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -614,6 +579,7 @@ fun GbaEmulatorScreen(
                             IconButton(
                                 enabled = romLoaded && !running,
                                 onClick = {
+                                    transferRom = session.loadedRom?.sha256
                                     exportSaveLauncher.launch(suggestedSaveName)
                                 }
                             ) {
@@ -626,6 +592,7 @@ fun GbaEmulatorScreen(
                             IconButton(
                                 enabled = romLoaded && !running,
                                 onClick = {
+                                    transferRom = session.loadedRom?.sha256
                                     importSaveLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                                 }
                             ) {
@@ -638,6 +605,37 @@ fun GbaEmulatorScreen(
                         }
                     }
 
+                    TextButton(enabled = romLoaded && !running, onClick = { confirmLegacyImport = true }) {
+                        Text("Import legacy .sav")
+                    }
+
+                    TextButton(enabled = recoveryRomSha != null && !running, onClick = {
+                        val romSha = recoveryRomSha ?: return@TextButton
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                SaveRepository.recoveryCopies(context, romSha)
+                            }.fold(
+                                onSuccess = { copies ->
+                                    if (copies.isEmpty()) statusText = "No recovery copies for this ROM"
+                                    else recoveryCopies = copies
+                                },
+                                onFailure = { error ->
+                                    statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                                },
+                            )
+                        }
+                    }) {
+                        Text("Export recovery copy")
+                    }
+                    damagedRomSha?.let { romSha ->
+                        TextButton(enabled = !running, onClick = {
+                            recoveryRestoreRom = romSha
+                            restoreRecoveryLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        }) {
+                            Text("Restore cartridge backup")
+                        }
+                    }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
                     Row(
@@ -645,7 +643,7 @@ fun GbaEmulatorScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 text = "Emulator Save State (.gbss)",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -662,6 +660,7 @@ fun GbaEmulatorScreen(
                             IconButton(
                                 enabled = romLoaded && !running,
                                 onClick = {
+                                    transferRom = session.loadedRom?.sha256
                                     exportSaveStateLauncher.launch(suggestedStateName)
                                 }
                             ) {
@@ -674,6 +673,7 @@ fun GbaEmulatorScreen(
                             IconButton(
                                 enabled = romLoaded && !running,
                                 onClick = {
+                                    transferRom = session.loadedRom?.sha256
                                     importSaveStateLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                                 }
                             ) {
@@ -721,7 +721,7 @@ fun GbaEmulatorScreen(
                         Button(
                             enabled = PushedRomLoader.hasPushedRom(context),
                             onClick = {
-                                loadRomBytes(PushedRomLoader.load(context))
+                                loadGame()
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -736,14 +736,6 @@ fun GbaEmulatorScreen(
                 }
             }
 
-            if (statusText.isNotEmpty()) {
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-            }
 
             Card(
                 modifier = Modifier.fillMaxWidth(),

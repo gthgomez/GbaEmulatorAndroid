@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# HotSpot probe of the actual JNI entry points. Excludes Android audio output (Oboe).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+core="$(realpath "${1:?Supply a clean engine checkout}")"
+dest="$(realpath -m "${2:-build/jni-linux}")"
+jdk="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
+mkdir -p "$dest/android"
+python3 tools/bootstrap-core.py --build-identity --dest "$core" --development --identity-header "$dest/gba_engine_identity.h"
+cat > "$dest/android/log.h" <<'LOG'
+#include <cstdio>
+#define ANDROID_LOG_ERROR 6
+#define __android_log_print(level,tag,...) std::fprintf(stderr,__VA_ARGS__)
+#define __android_log_write(level,tag,msg) std::fputs(msg,stderr)
+LOG
+# Lazy resolution leaves the uncalled Oboe symbols unresolved on Linux.
+mapfile -t sources < <(grep -oE '[a-z0-9_]+\.cpp' app/src/main/cpp/CMakeLists.txt |grep -vE 'apu_audio_oboe|gba_jni')
+for i in "${!sources[@]}"; do sources[$i]="$core/src/core/${sources[$i]}"; done
+g++ -O3 -std=c++17 -shared -fPIC -pthread -I"$jdk/include" -I"$jdk/include/linux" \
+  -I"$dest" -I"$core/include" app/src/main/cpp/gba_jni.cpp "${sources[@]}" -o "$dest/libbridge.so"
+javac -d "$dest" tools/jni/GbaRuntimeBridge.java
+java -Xss4m -cp "$dest" -Djava.library.path="$dest" com.gba.emulator.shell.GbaRuntimeBridge
+if [[ "${HALT_PROBE:-0}" == 1 ]]; then
+    g++ -O3 -std=c++17 -I"$core/include" tools/jni/halt_probe.cpp -L"$dest" -lbridge \
+        -Wl,--allow-shlib-undefined -Wl,-rpath,"$dest" -o "$dest/halt"
+    "$dest/halt"
+fi

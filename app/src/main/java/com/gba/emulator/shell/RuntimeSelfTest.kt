@@ -75,12 +75,21 @@ object RuntimeSelfTest {
             return@withHandle Result(false, "expected no audio underrun on first full frame")
         }
 
+        val pcm = GbaRuntimeBridge.drainAudioBatch(handle)
+        if (pcm.size != frame.audioSamples * 2 || pcm.indices.step(2).any { pcm[it].toInt() != 0 } ||
+            (1 until pcm.size step 2).none { pcm[it].toInt() != 0 }
+        ) {
+            return@withHandle Result(false, "expected a right-channel PCM16 tone with silent left channel")
+        }
         val underrun = GbaRuntimeBridge.stepFrame(handle, maxSteps = 1)
         if (underrun.audioUnderruns != 1) {
             return@withHandle Result(false, "expected audio underrun on empty buffer frame")
         }
 
         val framebuffer = GbaRuntimeBridge.copyFramebuffer(handle)
+        if (framebuffer.any { (it.toInt() and 0xFFFF) != 0xA464 }) {
+            return@withHandle Result(false, "demo RGB565 backdrop mismatch")
+        }
         Result(
             passed = true,
             summary = "runtime ok: bounded 0 scanlines, full ${frame.renderedScanlines} scanlines",

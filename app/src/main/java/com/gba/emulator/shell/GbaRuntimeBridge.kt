@@ -12,6 +12,7 @@ object GbaRuntimeBridge {
     const val SCREEN_HEIGHT = 160
     const val FRAMEBUFFER_PIXELS = SCREEN_WIDTH * SCREEN_HEIGHT
     const val AUDIO_SAMPLE_RATE_HZ = 32_768
+    const val AUDIO_BATCH_CAPACITY = 2 * 2048 // stereo shorts; Apu::kAudioBufferCapacity frames
 
     enum class RuntimeStatus(val code: Int) {
         Ok(0),
@@ -46,6 +47,10 @@ object GbaRuntimeBridge {
         UnsupportedVersion(3),
         CorruptPayload(4),
         RestoreRejected(5),
+        StateHashMismatch(6),
+        WrongRom(100),
+        IncompatibleSaveType(101),
+        WorkerFailed(102),
         ;
 
         companion object {
@@ -58,11 +63,12 @@ object GbaRuntimeBridge {
         MaxSteps(0),
         FetchFailed(1),
         UnsupportedInstruction(2),
+        Unknown(-1),
         ;
 
         companion object {
             fun fromCode(code: Int): StopReason =
-                entries.firstOrNull { it.code == code } ?: MaxSteps
+                entries.firstOrNull { it.code == code } ?: Unknown
         }
     }
 
@@ -77,12 +83,10 @@ object GbaRuntimeBridge {
         val unsupportedSteps: Int,
         val finalPc: Int,
         val schedulerCyclesDelta: Long,
+        val frameComplete: Boolean,
     ) {
-        val frameComplete: Boolean
-            get() = status == RuntimeStatus.Ok &&
-                stopReason != StopReason.FetchFailed &&
-                stopReason != StopReason.UnsupportedInstruction &&
-                schedulerCyclesDelta >= EmulationFramePacer.CYCLES_PER_FRAME
+        val hasFreshVideo: Boolean
+            get() = frameComplete && renderedScanlines == SCREEN_HEIGHT
     }
 
     data class VideoDiagnostics(
@@ -93,9 +97,10 @@ object GbaRuntimeBridge {
         val sampleRgb565: Int,
         val uniqueColorCount: Int,
         val dominantColorRatio: Float,
-        val framebufferCrc32: Int,
+        val rawFramebufferCrc32: Int,
     )
 
+    external fun nativeEngineIdentity(): String
     external fun nativeCreate(): Long
     external fun nativeDestroy(handle: Long)
     external fun nativeReset(handle: Long): Int
@@ -137,18 +142,22 @@ object GbaRuntimeBridge {
 
     fun stepFrame(handle: Long, maxSteps: Int): FrameResult {
         val values = nativeStepFrame(handle, maxSteps)
-        require(values.size == 10) { "nativeStepFrame returned ${values.size} values" }
+        require(values.size == 11) { "nativeStepFrame returned ${values.size} values" }
+        val status = RuntimeStatus.fromCode(values[0].toInt())
+        val stopReason = StopReason.fromCode(values[6].toInt())
         return FrameResult(
-            status = RuntimeStatus.fromCode(values[0].toInt()),
+            status = status,
             executedSteps = values[1].toInt(),
             renderedScanlines = values[2].toInt(),
             audioSamples = values[3].toInt(),
             audioUnderruns = values[4].toInt(),
             stateHash = values[5],
-            stopReason = StopReason.fromCode(values[6].toInt()),
+            stopReason = stopReason,
             unsupportedSteps = values[7].toInt(),
             finalPc = values[8].toInt(),
             schedulerCyclesDelta = values[9],
+            frameComplete = values[10] == 1L && status == RuntimeStatus.Ok &&
+                stopReason == StopReason.MaxSteps,
         )
     }
 
@@ -173,20 +182,23 @@ object GbaRuntimeBridge {
             sampleRgb565 = values[4].toInt() and 0xFFFF,
             uniqueColorCount = values[5].toInt(),
             dominantColorRatio = values[6].toInt() / 1_000_000f,
-            framebufferCrc32 = values[7].toInt(),
+            rawFramebufferCrc32 = values[7].toInt(),
         )
     }
 
     fun pixel(handle: Long, x: Int, y: Int): Int = nativePixel(handle, x, y)
 
     fun drainAudioBatch(handle: Long): ShortArray {
-        val audio = ShortArray(1098)
-        val len = nativeDrainAudioBatch(handle, audio)
-        return if (len == 1098) audio else audio.copyOf(len)
+        val audio = ShortArray(AUDIO_BATCH_CAPACITY)
+        val len = drainAudioBatch(handle, audio)
+        return if (len == audio.size) audio else audio.copyOf(len)
     }
 
-    fun drainAudioBatch(handle: Long, outAudio: ShortArray): Int =
-        nativeDrainAudioBatch(handle, outAudio)
+    fun drainAudioBatch(handle: Long, outAudio: ShortArray): Int {
+        val count = nativeDrainAudioBatch(handle, outAudio)
+        check(count >= 0) { "Audio batch exceeds the destination buffer" }
+        return count
+    }
 
     fun exportCartridgeSave(handle: Long): ByteArray? = nativeExportSave(handle)
 
