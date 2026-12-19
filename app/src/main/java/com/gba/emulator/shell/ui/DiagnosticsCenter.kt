@@ -76,7 +76,7 @@ private fun lastExit(context: Context): String {
     }.getOrDefault("unavailable")
 }
 
-private fun installedBuild(context: Context): String = buildString {
+internal fun installedBuild(context: Context): String = buildString {
     appendLine("${BuildConfig.APPLICATION_ID} • ${BuildConfig.BUILD_TYPE} • API ${Build.VERSION.SDK_INT}")
     appendLine("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • ${BuildConfig.APP_REVISION}")
     appendLine("Engine ${DiagnosticProbe.engine()}")
@@ -183,7 +183,7 @@ private fun DiagnosticsPanel(close: () -> Unit) {
             }
 
             Text("Diagnostics Center", style = MaterialTheme.typography.headlineSmall)
-            OutlinedButton(enabled = job == null, onClick = { preview = report() }) { Text("Preview report") }
+            OutlinedButton(enabled = job == null && build != "Reading build…", onClick = { preview = report() }) { Text("Preview report") }
             Text("Latest gameplay", style = MaterialTheme.typography.titleLarge)
             Text(gameplay)
             Text("Touch-to-display latency and speaker quality require physical checks.")
@@ -277,7 +277,7 @@ private fun DiagnosticsPanel(close: () -> Unit) {
             HorizontalDivider()
             Text("Installed build", style = MaterialTheme.typography.titleLarge)
             SelectionContainer { Text(build) }
-            OutlinedButton(enabled = job == null, onClick = { preview = report() }) { Text("Preview report") }
+            OutlinedButton(enabled = job == null && build != "Reading build…", onClick = { preview = report() }) { Text("Preview report") }
         }
     }
 }

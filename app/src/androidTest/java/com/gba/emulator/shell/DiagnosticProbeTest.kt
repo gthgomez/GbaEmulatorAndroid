@@ -13,7 +13,16 @@ import org.junit.runner.RunWith
 class DiagnosticProbeTest {
     @Test
     fun syntheticReplayRepeatsAndRejectsDamage() {
-        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val cache = app.cacheDir
+        val build = com.gba.emulator.shell.ui.installedBuild(app)
+        val installed = app.packageManager.getPackageInfo(app.packageName, 0)
+        assertTrue(build.contains(BuildConfig.APP_REVISION))
+        @Suppress("DEPRECATION")
+        assertTrue(build.contains("(${installed.versionCode})"))
+        assertTrue(build.contains(GbaRuntimeBridge.nativeEngineIdentity()))
+        assertTrue(Regex("Signer SHA-256 [0-9a-f]{64}").containsMatchIn(build))
+        assertTrue(!build.contains(cache.absolutePath))
         assertThrows(CancellationException::class.java) {
             DiagnosticProbe.run(cache) { if (it == 2) throw CancellationException() }
         }

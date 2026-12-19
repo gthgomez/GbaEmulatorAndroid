@@ -58,6 +58,17 @@ class GameplayDocumentTest {
             val invalidMessage = context.getString(R.string.status_rom_load_failed, RomValidator.ValidationError.TooSmall.message)
             requireNode("invalid ROM size error") { it.text?.toString() == invalidMessage }
             chooseDocument(validName)
+            // First-use immersive help can appear after the first frame.
+            // Acknowledge only that specific system window before testing Back.
+            val help = awaitNode(3_000) {
+                it.packageName == "android" && it.viewIdResourceName == "android:id/immersive_cling_title"
+            }
+            if (help != null) {
+                click("Android immersive help") {
+                    it.packageName == "android" && it.viewIdResourceName == "android:id/ok"
+                }
+                automation.waitForIdle(400, 5_000)
+            }
             requireNode("game title") { it.text?.toString() == "PERSISTTEST" }
             requirePresentedBars()
 
