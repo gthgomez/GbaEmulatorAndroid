@@ -53,7 +53,7 @@ class LibraryDocumentTest {
             shelf.rememberGame(game, original)
             shelf.favorite(shelf.games().single())
             shelf.played(id, 1200)
-            // A direct MediaStore insert has no persistable SAF grant. A missing
+            // This document URI has no persistable SAF grant. A missing
             // grant must fail without removing the library entry or its metadata.
             val ungranted = Uri.parse("content://com.android.externalstorage.documents/document/$prefix")
             assertFalse(shelf.retain(ungranted))
@@ -78,9 +78,11 @@ class LibraryDocumentTest {
             global.edit().putString("playback_speed", "Two").apply()
             val settings = gameplayPreferences(context, id)
             assertEquals("Two", settings.getString("playback_speed", null))
-            settings.edit().putString("playback_speed", "Three").apply()
+            settings.edit().putString("playback_speed", "Three").putString("audio", "Mute").apply()
             assertEquals("Three", gameplayPreferences(context, id).getString("playback_speed", null))
-            settings.edit().remove("playback_speed").apply()
+            assertEquals("Mute", gameplayPreferences(context, id).getString("audio", null))
+            resetGamePreferences(context, id)
+            assertFalse(gameplayPreferences(context, id).contains("audio"))
             assertEquals("Two", gameplayPreferences(context, id).getString("playback_speed", null))
             assertEquals("Two", global.getString("playback_speed", null))
 

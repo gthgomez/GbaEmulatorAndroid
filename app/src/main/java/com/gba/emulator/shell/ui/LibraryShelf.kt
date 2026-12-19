@@ -201,10 +201,10 @@ internal fun LibraryShelf(
                                 menu = false
                                 setCover(game.id, null)
                             })
-                            DropdownMenuItem(text = { Text("Reset game speed") }, onClick = {
+                            DropdownMenuItem(text = { Text("Reset speed and audio") }, onClick = {
                                 menu = false
-                                gameplayPreferences(context, game.id).edit().remove("playback_speed").apply()
-                                report("Speed reset for ${game.name}.")
+                                resetGamePreferences(context, game.id)
+                                report("Speed and audio reset for ${game.name}.")
                             })
                         }
                     }

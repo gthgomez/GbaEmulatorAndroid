@@ -164,6 +164,11 @@ internal fun TrackPlaytime(id: String?, active: Boolean) {
     }
 }
 
+internal fun resetGamePreferences(context: Context, id: String) {
+    context.getSharedPreferences("play-$id", Context.MODE_PRIVATE)
+        .edit().remove("playback_speed").remove("audio").apply()
+}
+
 // Seed a game's speed from the previous global value once. Resetting never clears that value.
 internal fun gameplayPreferences(context: Context, id: String?): SharedPreferences {
     val global = context.getSharedPreferences("gameplay", Context.MODE_PRIVATE)
