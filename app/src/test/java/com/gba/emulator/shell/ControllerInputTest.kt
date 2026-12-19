@@ -65,6 +65,50 @@ class ControllerInputTest {
     }
 
     @Test
+    fun cancellationAfterNeutralMoveErasesTheUnsampledDeflection() {
+        val controller = ControllerInput()
+        val keypad = GameplayKeypad()
+        controller.attach(keypad)
+        controller.joystick(1, MotionEvent.ACTION_MOVE) { if (it == MotionEvent.AXIS_X) 1f else 0f }
+        controller.joystick(1, MotionEvent.ACTION_MOVE) { 0f }
+        assertTrue(controller.joystick(1, MotionEvent.ACTION_CANCEL) { error("No axes on cancel") })
+        repeat(3) { assertEquals(0, keypad.sampleFrame()) }
+    }
+
+    @Test
+    fun cancellationPreservesTapsEvenWhenTheyShareTheCancelledBit() {
+        val controller = ControllerInput()
+        val keypad = GameplayKeypad()
+        controller.attach(keypad)
+        controller.joystick(1, MotionEvent.ACTION_MOVE) { if (it == MotionEvent.AXIS_X) 1f else 0f }
+        keypad.setTouch(KeypadButtons.RIGHT)
+        keypad.setTouch(0)
+        controller.keyChange(1, PadKey.A.code, true)
+        controller.keyChange(1, PadKey.A.code, false)
+        controller.joystick(2, MotionEvent.ACTION_MOVE) { if (it == MotionEvent.AXIS_X) 1f else 0f }
+        controller.joystick(2, MotionEvent.ACTION_MOVE) { 0f }
+        assertTrue(controller.joystick(1, MotionEvent.ACTION_CANCEL) { error("No axes on cancel") })
+        assertEquals(listOf(KeypadButtons.RIGHT, 0, KeypadButtons.A, 0, KeypadButtons.RIGHT, 0, 0),
+            List(7) { keypad.sampleFrame() })
+    }
+
+    @Test
+    fun disconnectOnlyRemovesThatDevicesQueuedKeysAndAxes() {
+        val controller = ControllerInput()
+        val keypad = GameplayKeypad()
+        controller.attach(keypad)
+        controller.keyChange(1, PadKey.B.code, true)
+        controller.joystick(1, MotionEvent.ACTION_MOVE) { if (it == MotionEvent.AXIS_Y) -1f else 0f }
+        keypad.setTouch(KeypadButtons.UP)
+        controller.keyChange(2, PadKey.B.code, true)
+        keypad.setTouch(0)
+        controller.keyChange(2, PadKey.B.code, false)
+        controller.onInputDeviceRemoved(1)
+        assertEquals(listOf(KeypadButtons.UP, KeypadButtons.UP or KeypadButtons.B, KeypadButtons.B, 0, 0),
+            List(5) { keypad.sampleFrame() })
+    }
+
+    @Test
     fun removalFocusLossAndReconnectRespectIndependentKeyStates() {
         val controller = ControllerInput()
         val keypad = GameplayKeypad()

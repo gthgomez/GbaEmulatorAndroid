@@ -6,7 +6,11 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 
 internal class ControllerInput : InputManager.InputDeviceListener {
-    private data class Pad(var keys: Int = 0, var axes: Int = 0)
+    private class Pad {
+        var keys = 0
+        val buttons = GameplayKeypad.Source()
+        val axes = GameplayKeypad.Source()
+    }
 
     private val pads = mutableMapOf<Int, Pad>()
     private var target: GameplayKeypad? = null
@@ -45,7 +49,7 @@ internal class ControllerInput : InputManager.InputDeviceListener {
         if (pressed && repeatCount > 0) return true
         val pad = pads.getOrPut(deviceId) { Pad() }
         pad.keys = if (pressed) pad.keys or bit else pad.keys and bit.inv()
-        updateMask()
+        target?.publish(pad.buttons, pad.keys)
         return true
     }
 
@@ -71,25 +75,14 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     }
 
     private fun updateAxes(deviceId: Int, mask: Int) {
-        pads.getOrPut(deviceId) { Pad() }.axes = mask
-        updateMask()
+        target?.publish(pads.getOrPut(deviceId) { Pad() }.axes, mask)
     }
 
     private fun cancelAxes(deviceId: Int): Boolean {
-        // Android may cancel an axis stream without a neutral MOVE. Discard
-        // queued deflections but preserve held keys, touch and other pads.
         val pad = pads[deviceId] ?: return false
-        if (pad.axes != 0) {
-            pad.axes = 0
-            target?.resyncController(currentMask())
-        }
+        // The stick can already be neutral while its deflection is still queued.
+        target?.cancel(pad.axes)
         return true
-    }
-
-    private fun currentMask() = pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes }
-
-    private fun updateMask() {
-        target?.setController(currentMask())
     }
 
     fun clear() {
@@ -100,6 +93,7 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     override fun onInputDeviceAdded(deviceId: Int) = Unit
     override fun onInputDeviceChanged(deviceId: Int) = onInputDeviceRemoved(deviceId)
     override fun onInputDeviceRemoved(deviceId: Int) {
-        if (pads.remove(deviceId) != null) target?.resyncController(currentMask())
+        val pad = pads.remove(deviceId) ?: return
+        target?.cancel(pad.axes, pad.buttons)
     }
 }
