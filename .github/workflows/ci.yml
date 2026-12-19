@@ -54,10 +54,16 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: f983b9c07e78acc72cbc7eb71d44624fbb048f12
+            engine_revision: 9cd454fc6c618f0ee70e7296bcd77849278c96f8
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Reject incomplete or unsafe recovery archive layouts with disposable data
+        run: python3 -B tools/test-signing-recovery.py
+
+      - name: Reject missing or inconsistent runtime evidence
+        run: python3 -B tools/test-instrumentation-evidence.py
 
       - name: Check core qualification negative controls
         run: python3 tools/test-bootstrap-core.py
@@ -209,6 +215,7 @@ jobs:
           name: android-runtime-${{ matrix.qualification }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+            ${{ runner.temp }}/android-qualification/oboe-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
             ${{ runner.temp }}/android-qualification/upgrade-results.txt
           if-no-files-found: warn
@@ -333,6 +340,7 @@ jobs:
           name: replay-${{ github.run_id }}-${{ inputs.artifact_id }}
           path: |
             ${{ runner.temp }}/android-qualification/instrumentation-results.txt
+            ${{ runner.temp }}/android-qualification/oboe-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
             ${{ runner.temp }}/android-qualification/upgrade-results.txt
           if-no-files-found: warn

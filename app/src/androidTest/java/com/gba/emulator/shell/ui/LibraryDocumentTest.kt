@@ -14,6 +14,7 @@ import com.gba.emulator.shell.CartridgeMetadata
 import com.gba.emulator.shell.CartridgeSaveIdentity
 import com.gba.emulator.shell.CartridgeSaveStore
 import com.gba.emulator.shell.SyntheticRom
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,7 +73,14 @@ class LibraryDocumentTest {
             assertTrue(shelf.readGame(changed, id).isFailure)
             assertEquals(original.toString(), shelf.games().single().uri)
             val moved = create(bytes)
-            shelf.rememberGame(shelf.readGame(moved, id).getOrThrow(), moved)
+            assertEquals(id, shelf.readGame(moved, id).getOrThrow().sha256)
+            val duplicate = create(bytes)
+            val outcome = runBlocking {
+                shelf.indexDocuments(listOf(original, moved, ungranted, duplicate), retained = false)
+            }
+            assertTrue(outcome.startsWith("Linked 1 games · 2 invalid or unreadable · 1 duplicates"))
+            assertTrue(outcome.contains("Temporary access only"))
+            assertTrue(runBlocking { shelf.indexDocuments(emptyList(), true) }.startsWith("Linked 0 games"))
             val fresh = GameLibrary(context)
             val relinked = fresh.games().single()
             assertEquals(moved.toString(), relinked.uri)
@@ -80,6 +88,21 @@ class LibraryDocumentTest {
             assertEquals(1200L, relinked.playedMillis)
             assertTrue(relinked.favorite)
             assertTrue(relinked.lastPlayed > 0L)
+
+            val deck = context.getSharedPreferences("layout", Context.MODE_PRIVATE)
+            val wide = TouchProfile(1.4f, 1f, 0f, 0.35f, Feedback.Off, false)
+            val tall = TouchProfile(0.9f, 0f, 1f, 1f, Feedback.Firm)
+            PlayPreferences(deck).apply {
+                save(true, wide)
+                save(false, tall)
+            }
+            assertEquals(wide, PlayPreferences(deck).profile(true))
+            assertEquals(tall, PlayPreferences(deck).profile(false))
+            PlayPreferences(deck).save(true, TouchProfile.defaults(true))
+            assertEquals(TouchProfile.defaults(true), PlayPreferences(deck).profile(true))
+            assertEquals(tall, PlayPreferences(deck).profile(false))
+            deck.edit().putFloat("tall.opacity", Float.NaN).putFloat("tall.size", -1f).apply()
+            assertEquals(tall.copy(size = 1f), PlayPreferences(deck).profile(false))
 
             val global = gameplayPreferences(context, null)
             global.edit().putString("playback_speed", "Two").apply()

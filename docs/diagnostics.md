@@ -11,6 +11,25 @@ Open **Diagnostics Center** from the library. No network or connected computer i
 ## Reading the evidence
 
 - The benchmark uses a deterministic ARM loop with a seeded backdrop and right-channel tone. It warms 12 frames, then measures 120 keypad, frame-step, RGB565 and PCM copies. Timings exclude fingerprint checks, pacing, screen presentation and speaker output. Lower throughput by over 10%, p95 growth above 25%, changed output, changed machine state or failed save checks warrant investigation. A machine hash can change with a core or schema revision while output remains the same. This probe cannot establish commercial-game compatibility.
+- A selected baseline keeps both revisions, Android API level, architecture, build type, the exact timed nanoseconds, p95/p99, output and state fingerprints and a digest covering the fixture and settings. The report compares across revisions only when the workload, API, architecture and build type match. Older baselines without these fields are marked incomplete. Run a fresh benchmark on a trusted build before replacing one. Power mode, temperature and background load remain manual checks.
 - Guest frames and successful Canvas posts are counted independently. Canvas post time is a proxy for delivery to the display. Keypad latency starts at a software transition and ends at a corresponding post. Audio queue metrics cannot certify what a listener heard.
 - The optional soak accumulates active segments across pauses, tracking their count and longest duration. Checkpoints are requested every 15 active seconds and at pause. After process loss, reopen the same build to continue from the latest saved checkpoint. The last interval can be lost. The trace keeps at most 60 minute rows and stops automatically. Thermal level is Android's thermal status (0 normal, 3 severe, 6 shutdown). Refresh is the observed display mode. Heap estimates combine Java and native allocations.
 - The preview includes app, engine and signing certificate identity, Android API level, previous process exit category when available, numeric telemetry and explicit observations. It excludes game names, paths, identifiers for users and devices, player files, images and raw logs. The benchmark result lasts for the current process. An explicitly selected baseline persists across compatible updates.
+
+## Audio interruptions
+
+At 1× with Sync, start a disposable game with sound. Pause and resume, switch between speaker and a headset, and trigger a short interruption. After a temporary interruption, sound should return once with no echo. A permanent focus loss or denied request requires an explicit pause and resume or mute and unmute. The game checks for a disconnected stream at each due wall slot. A failed reopen backs off for one second.
+
+After fast-forward, listen for delayed sound. On a speed reduction, the consumer can trim old queued frames once to the same four-frame wall-time limit used by Steady Music, keeping enough for the current callback. **Trimmed** counts intentional backlog removal. **Dropped** counts incoming frames that did not fit. **Missing** counts callback frames filled with silence after starvation. These per-stream values reset on reopening. The session also totals underrun callbacks and overflow events across streams. The isolated installed Oboe test deliberately starves and overfills the queue using silent data. Its counters are independent of the phone soak.
+
+## Reading the hour report
+
+A continuous hour requires a single unpaused gameplay loop. Several visits totaling an hour show as cumulative, with the longest visit reported separately. After unexpected process death the last saved totals carry forward as a separate segment on the same build. Save the report before updating.
+
+Compare average guest fps with Canvas posts per second. If gameplay stays near 59.73 fps but posts fall behind, check skipped submissions and post gaps over 50 ms. A minute row samples recent guest and post gaps separately, using up to 600 observations for each percentile. These are rolling windows, so they can miss a short stall between rows. Counters are cumulative across visits. A missing stream counts submitted audio frames with no active output. Intentional mute and fast-forward may submit no audio. Confirm audible behavior separately.
+
+## Installed test evidence
+
+Qualification checks a separate Oboe invocation, seven product methods, all four synthetic runs in A/B/B/A order (B enables periodic video readback), matching output and machine fingerprints, and a heap reading after 32 runtime lifecycles. Run `python3 tools/test-instrumentation-evidence.py` for host rejection controls. To recheck downloaded evidence use `python3 tools/verify_instrumentation.py oboe-results.txt instrumentation-results.txt`.
+
+Use `--replay` only for historical Oboe-enabled test APKs that predate workload hashes and elapsed nanoseconds. For earlier seven-test APKs use the original workflow revision matching that pair. New builds and upgrade qualification require both invocations and the full timing fields.

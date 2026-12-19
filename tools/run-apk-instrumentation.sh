@@ -54,44 +54,20 @@ fi
 instrumentation="$(adb shell pm list instrumentation)"
 runner='com.gba.emulator.shell.debug.test/androidx.test.runner.AndroidJUnitRunner'
 printf '%s\n' "$instrumentation" | grep -Fq "instrumentation:$runner (target=com.gba.emulator.shell.debug)"
-adb shell am instrument -w -r "$runner" 2>&1 | tee "$results"
+# Exercise actual Oboe callbacks before the gameplay test opens an audio owner.
+# Two invocations give the audio probe its own process and preserve the seven
+# original assertions, including their exact per-method success checks.
+audio_class=com.gba.emulator.shell.OboePlaybackTest
+audio_results="$qualification_dir/oboe-results.txt"
+audio_status=0
+adb shell am instrument -w -r -e class "$audio_class" "$runner" 2>&1 | tr -d '\r' | tee "$audio_results" || audio_status=$?
+adb shell am instrument -w -r -e notClass "$audio_class" "$runner" 2>&1 | tee "$results"
 
-python3 - "$results" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-if not re.search(r"(?m)^OK \(7 tests\)\s*$", text):
-    raise SystemExit("instrumentation did not report exactly OK (7 tests)")
-
-expected = {
-    "syntheticReplayRepeatsAndRejectsDamage",
-    "libraryRelinksByContentAndPreservesGamePreferences",
-    "nativeIdentityAndFrameStepAreUsable",
-    "rejectsWrongRomStateWithoutChangingLiveSession",
-    "cartridgeSurvivesReloadSwitchAndNewNativeSession",
-    "recoversCorruptPrimaryWithoutLosingEitherCopy",
-    "rejectsInvalidDocumentAndPlaysSyntheticBitmapThroughSystemPicker",
-}
-passed = set()
-active_test = None
-for line in text.splitlines():
-    match = re.match(r"INSTRUMENTATION_STATUS: test=(\S+)", line)
-    if match:
-        active_test = match.group(1)
-        continue
-    code = re.match(r"INSTRUMENTATION_STATUS_CODE: (-?\d+)", line)
-    if code:
-        if code.group(1) == "0" and active_test:
-            passed.add(active_test)
-        active_test = None
-
-missing = expected - passed
-if missing:
-    raise SystemExit(f"instrumentation did not report per-test PASS status for: {sorted(missing)}")
-if passed != expected:
-    raise SystemExit(f"instrumentation reported unexpected passing tests: {sorted(passed - expected)}")
-print(f"Verified {len(passed)} passing instrumentation tests: {', '.join(sorted(passed))}")
-PY
+options=()
+if [[ "${1:-}" == "--lifecycle" ]]; then options+=(--replay); fi
+python3 tools/verify_instrumentation.py "$audio_results" "$results" "${options[@]}"
+if (( audio_status != 0 )); then
+    echo 'Oboe playback verification failed' >&2
+    exit "$audio_status"
+fi
 exit "$lifecycle_status"

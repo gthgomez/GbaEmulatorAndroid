@@ -19,40 +19,69 @@ object KeypadButtons {
 /** Deliver touch and controller transitions in order, even when a native frame outlasts a tap. */
 internal class GameplayKeypad {
     private var accepting = false
-    private var touch = 0
-    private var controller = 0
-    private data class Transition(val mask: Int, val at: Long)
+    // A pad has distinct sources for digital keys and axes. Never merge their
+    // bits before sampling: an overlapping press may outlive a cancellation.
+    class Source
+    private val touch = Source()
+    private val controller = Source()
+    private val physical = mutableMapOf<Source, Int>()
+    private val sampled = mutableMapOf<Source, Int>()
+    private var sampledMask = 0
+    private data class Transition(val source: Source, val mask: Int, val at: Long)
     private val pending = ArrayDeque<Transition>()
     // Read by the gameplay worker immediately after sampling the keypad during a step.
     var sampledTransitionNanos: Long? = null
         private set
 
-    @Synchronized fun setTouch(mask: Int) = publish(mask, controller)
-    @Synchronized fun setController(mask: Int) = publish(touch, mask)
+    fun setTouch(mask: Int) = publish(touch, mask)
+    fun setController(mask: Int) = publish(controller, mask)
 
-    // A disconnected device cannot own any queued input. Preserve current touch.
-    @Synchronized fun resyncController(mask: Int) {
-        pending.clear()
-        controller = if (accepting) mask else 0
+    private fun MutableMap<Source, Int>.update(source: Source, mask: Int) {
+        if (mask == 0) remove(source) else put(source, mask)
     }
 
-    private fun publish(nextTouch: Int, nextController: Int) {
-        if (!accepting) return
-        val previous = touch or controller
-        touch = nextTouch
-        controller = nextController
-        val current = touch or controller
-        if (current == previous) return
-        // If a ninth transition arrives before a guest frame drains the eight queued
-        // states, resynchronize with the latest physical mask instead of replaying a backlog.
-        if (pending.size == MAX_PENDING_STATES) pending.clear()
-        pending.addLast(Transition(current, System.nanoTime()))
+    private fun resync() {
+        pending.clear()
+        sampled.clear()
+        sampled.putAll(physical)
+        sampledMask = sampled.values.fold(0, Int::or)
+    }
+
+    @Synchronized fun publish(source: Source, mask: Int) {
+        if (!accepting || (physical[source] ?: 0) == mask) return
+        // A ninth transition resynchronizes instead of replaying an old backlog.
+        if (pending.size == MAX_PENDING_STATES) resync()
+        physical.update(source, mask)
+        pending.addLast(Transition(source, mask, System.nanoTime()))
+    }
+
+    @Synchronized fun cancel(source: Source, also: Source? = null) {
+        physical.remove(source)
+        sampled.remove(source)
+        if (also != null) {
+            physical.remove(also)
+            sampled.remove(also)
+        }
+        pending.removeAll { it.source === source || it.source === also }
+        // Preserve the order of every remaining tap. If only final held states
+        // remain, report them all immediately as on a device disconnect.
+        if (pending.all { (physical[it.source] ?: 0) == it.mask }) resync()
+        else sampledMask = sampled.values.fold(0, Int::or)
     }
 
     @Synchronized fun sampleFrame(): Int? {
-        val transition = pending.removeFirstOrNull()
-        sampledTransitionNanos = transition?.at
-        return if (accepting) transition?.mask ?: (touch or controller) else null
+        sampledTransitionNanos = null
+        if (!accepting) return null
+        while (pending.isNotEmpty()) {
+            val transition = pending.removeFirst()
+            sampled.update(transition.source, transition.mask)
+            val mask = sampled.values.fold(0, Int::or)
+            if (mask == sampledMask) continue
+            sampledTransitionNanos = transition.at
+            sampledMask = mask
+            break
+        }
+        return sampledMask
     }
 
     @Synchronized fun setAccepting(enabled: Boolean) {
@@ -61,8 +90,9 @@ internal class GameplayKeypad {
     }
 
     @Synchronized fun clear() {
-        touch = 0
-        controller = 0
+        physical.clear()
+        sampled.clear()
+        sampledMask = 0
         pending.clear()
     }
 

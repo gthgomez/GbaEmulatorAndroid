@@ -1,7 +1,6 @@
 package com.gba.emulator.shell
 
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -31,55 +30,79 @@ internal class SaveRecoveryCatalog(filesDir: File) {
 
     // Only automatic generations rotate. User imports, corruption evidence,
     // upgrade checkpoints and interrupted provider writes remain independent.
-    fun rotate(identity: CartridgeSaveIdentity, data: ByteArray) {
+    fun beforeWrite(identity: CartridgeSaveIdentity, data: ByteArray): Path {
         CartridgeSaveFile.decode(identity, data)
+        // A failed primary replacement can be retried indefinitely without
+        // creating duplicate generations or aging out a successful backup.
         val root = directory(identity.romSha256, "Cartridge", "automatic")
-        Files.createDirectories(root)
-        val latest = Files.createTempDirectory(root, "auto-")
-        writeAtomic(latest.resolve("previous"), data)
-        val retained = Files.newInputStream(latest.resolve("previous")).use {
-            it.readSaveBytes(CartridgeSaveFile.MAX_BYTES)
+        val latest = root.resolve("auto-${SaveRepository.sha256Hex(data)}")
+        val record = latest.resolve("previous")
+        if (Files.isRegularFile(record) && Files.size(record) == data.size.toLong() &&
+            Files.readAllBytes(record).contentEquals(data)) {
+            syncSaveDirectory(latest)
+        } else {
+            writeAtomic(record, data)
         }
-        check(retained.contentEquals(data)) { "Could not verify recovery copy" }
-        // Never prune the new copy, even if the device clock moved backwards.
-        Files.list(root).use { children ->
-            children.iterator().asSequence().filter { it != latest && Files.isDirectory(it, NOFOLLOW_LINKS) }
-                .sortedByDescending { Files.getLastModifiedTime(it, NOFOLLOW_LINKS) }
-                .drop(4).forEach { old ->
-                    // A previous process may have died before renaming a temporary.
-                    // Pruning must never block the new primary write.
-                    try {
-                        Files.deleteIfExists(old.resolve("previous"))
-                        Files.newDirectoryStream(old, ".save-*.pending").use { pending ->
-                            pending.forEach { Files.deleteIfExists(it) }
-                        }
-                        Files.deleteIfExists(old)
-                    } catch (_: java.io.IOException) {
-                        // Retried on the next rotation.
+        val retained = Files.newInputStream(record).use { it.readSaveBytes(CartridgeSaveFile.MAX_BYTES) }
+        if (!retained.contentEquals(data)) throw java.io.IOException("Could not verify recovery copy")
+        return latest
+    }
+
+    // Prune only after the primary rename and directory sync both succeeded.
+    // A cleanup failure must not turn a successful commit into a stale retry.
+    fun pruneAfterCommit(latest: Path, primary: Path) {
+        try {
+            // Rewind or import can reproduce an old payload. Its existing copy
+            // must count as the newest backup both in the picker and on the
+            // next rotation. Use the committed file's filesystem timestamp.
+            val committed = Files.getLastModifiedTime(primary)
+            Files.setLastModifiedTime(latest.resolve("previous"), committed)
+            Files.setLastModifiedTime(latest, committed)
+            Files.list(latest.parent).use { children ->
+                children.iterator().asSequence()
+                    .filter { it != latest && Files.isDirectory(it, NOFOLLOW_LINKS) }
+                    .sortedByDescending { Files.getLastModifiedTime(it, NOFOLLOW_LINKS) }
+                    .filter { old ->
+                        if (Files.isRegularFile(old.resolve("previous"), NOFOLLOW_LINKS)) true
+                        else { removeGeneration(old); false }
                     }
-                }
+                    .drop(4).forEach(::removeGeneration)
+            }
+        } catch (_: java.io.IOException) {
+            // Retried on the next rotation.
+        } catch (_: java.io.UncheckedIOException) {
+            // Files.list may wrap a traversal error.
         }
+    }
+
+    private fun removeGeneration(old: Path) {
+        Files.deleteIfExists(old.resolve("previous"))
+        Files.newDirectoryStream(old, ".save-*.pending").use { pending ->
+            pending.forEach { Files.deleteIfExists(it) }
+        }
+        Files.deleteIfExists(old)
     }
 
     // Do not read an arbitrarily large damaged file into memory. The original
     // stays at its path until the replacement is committed by atomic rename.
     fun quarantine(identity: CartridgeSaveIdentity, source: Path) {
         val root = directory(identity.romSha256, "Cartridge", "damaged")
-        Files.createDirectories(root)
-        val target = Files.createTempDirectory(root, "damaged-").resolve("previous")
-        FileOutputStream(target.toFile()).use { output ->
-            Files.newInputStream(source).use { it.copyTo(output) }
-            output.fd.sync()
+        val digest = saveFingerprint(source)
+        val record = root.resolve("damaged-$digest").resolve("previous")
+        retainDamagedCopy(source, record, digest) { file, out ->
+            Files.newInputStream(file).use { it.copyTo(out) }
         }
-        if (Files.size(target) != Files.size(source)) throw java.io.IOException("Quarantine copy incomplete")
     }
 
     fun retainCartridge(identity: CartridgeSaveIdentity, data: ByteArray) {
         val directory = directory(identity.romSha256, "Cartridge", "session")
-        Files.createDirectories(directory)
+        ensureSaveDirectory(directory)
         val record = directory.resolve(SaveRepository.sha256Hex(data)).resolve("previous")
         if (Files.exists(record) && Files.size(record) == data.size.toLong() &&
-            Files.readAllBytes(record).contentEquals(data)) return
+            Files.readAllBytes(record).contentEquals(data)) {
+            syncSaveDirectory(record.parent)
+            return
+        }
         writeAtomic(record, data)
     }
 

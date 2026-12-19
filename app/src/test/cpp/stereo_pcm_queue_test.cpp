@@ -65,6 +65,43 @@ void test_fractional_rate_and_latency_limit() {
          "only the consumer discards old samples to limit latency");
 }
 
+void test_rate_change_bounds_old_pcm_once() {
+  StereoPcmQueue<8192> queue;
+  constexpr std::size_t ceiling = 4 * 549;
+  constexpr std::size_t preroll_4x = 2 * 549 * 4;
+  std::array<std::int16_t, 16384> pcm{};
+  for (std::size_t i = 0; i < pcm.size() / 2; ++i) {
+    pcm[2 * i] = static_cast<std::int16_t>(i);
+    pcm[2 * i + 1] = static_cast<std::int16_t>(-static_cast<int>(i));
+  }
+  std::array<std::int16_t, 8192> out{};
+  auto play = [&](std::size_t frames, float rate, bool steady = false) {
+    return queue.dequeue_for_playback(out.data(), frames, rate, steady, ceiling);
+  };
+  expect(queue.enqueue(pcm.data(), preroll_4x) == preroll_4x, "4x preroll");
+  expect(play(128, 4.0f).discarded == 0, "increasing rate leaves PCM intact");
+  expect(queue.enqueue(pcm.data(), 512) == 512, "maintain accelerated backlog");
+  auto changed = play(128, 1.0f);
+  expect(changed.discarded == preroll_4x - ceiling && changed.frames == 128 &&
+             queue.available_frames() == ceiling - 128 && out[0] == 2708 && out[1] == -2708,
+         "4x to 1x reports trimmed stereo frames and preserves the new tail");
+  expect(queue.enqueue(pcm.data(), 512) == 512, "restore backlog");
+  expect(play(128, 1.0f).discarded == 0, "stable Sync does not keep trimming");
+  expect(play(128, 1.0f, true).discarded == 256, "steady music still bounds the backlog");
+
+  StereoPcmQueue<8192> large;
+  expect(large.enqueue(pcm.data(), 8192) == 8192, "seed a large device callback");
+  expect(large.dequeue_for_playback(out.data(), 1, 4.0f, false, ceiling).frames == 1,
+         "establish accelerated rate");
+  auto read = large.dequeue_for_playback(out.data(), 3000, 2.0f, false, ceiling);
+  expect(read.frames == 3000 && read.discarded == 2188 && large.available_frames() == 0,
+         "downshift retains a complete large callback at the new rate");
+  expect(large.enqueue(pcm.data(), 512) == 512, "short queue before release");
+  read = large.dequeue_for_playback(out.data(), 128, 1.0f, false, ceiling);
+  expect(read.frames == 128 && read.discarded == 0 && large.available_frames() == 384,
+         "downshift with little headroom preserves every sample");
+}
+
 void test_callback_starvation() {
   StereoPcmQueue<8> queue;
   StereoDropouts gaps;
@@ -138,5 +175,6 @@ int main() {
   test_fractional_rate_and_latency_limit();
   test_concurrent_stereo_order();
   test_callback_starvation();
+  test_rate_change_bounds_old_pcm_once();
   std::cout << "Stereo PCM queue tests passed\n";
 }

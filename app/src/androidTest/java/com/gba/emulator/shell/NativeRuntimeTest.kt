@@ -54,6 +54,7 @@ class NativeRuntimeTest {
 
     @Test
     fun rejectsWrongRomStateWithoutChangingLiveSession() = GbaRuntimeBridge.withHandle { live ->
+        verifyClockBootAndReplay(live)
         val rom = SyntheticRom.buildPersistenceTestRom()
         val other = rom.copyOf().also { it[it.lastIndex] = 0x52.toByte() }
         val foreignState = GbaRuntimeBridge.withHandle { scratch ->
@@ -68,6 +69,30 @@ class NativeRuntimeTest {
         assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall,
             GbaRuntimeBridge.loadSaveState(live, byteArrayOf(1)))
         assertEquals(originalHash, GbaRuntimeBridge.sessionStateHash(live))
+    }
+
+    private fun verifyClockBootAndReplay(handle: Long) {
+        val plain = SyntheticRom.buildPersistenceTestRom()
+        val clock = plain + "SIIRTC_V001".toByteArray()
+        val leapDay = java.time.LocalDateTime.of(2024, 2, 29, 12, 0)
+        fun boot(rom: ByteArray, day: Long): Long {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok,
+                GbaRuntimeBridge.loadGame(handle, rom, leapDay.plusDays(day)))
+            return GbaRuntimeBridge.sessionStateHash(handle)
+        }
+        assertEquals(boot(plain, 0), boot(plain, 1))
+        val first = boot(clock, 0)
+        val snapshot = checkNotNull(GbaRuntimeBridge.encodeSaveState(handle))
+        val later = boot(clock, 1)
+        if (GbaRuntimeBridge.nativeSupportsRtcSeed()) {
+            assertTrue("RTC cartridge must see the supplied launch day", first != later)
+        } else {
+            assertEquals("Legacy pins keep their deterministic startup", first, later)
+        }
+        assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.Ok,
+            GbaRuntimeBridge.loadSaveState(handle, snapshot))
+        assertEquals(first, GbaRuntimeBridge.sessionStateHash(handle))
+        assertEquals(first, boot(clock, 0))
     }
 
     @Test
@@ -87,10 +112,20 @@ class NativeRuntimeTest {
         val reopened = EmulatorSession(store)
         try {
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(first))
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
             assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok, session.importCartridgeSaveFile(save, legacyRaw = true))
             val encoded = checkNotNull(session.exportCartridgeSaveFile()).bytes
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
             assertArrayEquals(encoded, session.exportCartridgeSaveFile()!!.bytes)
+            val confirmed = fixtureDir.resolve("cartridge-saves/${first.sha256}.gbsv")
+            val moved = fixtureDir.resolve("retained")
+            Files.move(confirmed.toPath(), moved.toPath())
+            assertThrows(IOException::class.java) {
+                session.importCartridgeSaveFile(ByteArray(save.size) { 7 }, legacyRaw = true)
+            }
+            assertTrue(!confirmed.exists())
+            assertArrayEquals(encoded, session.exportCartridgeSaveFile()!!.bytes)
+            Files.move(moved.toPath(), confirmed.toPath())
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(other))
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, reopened.loadRom(first))
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
@@ -142,11 +177,20 @@ class NativeRuntimeTest {
             assertArrayEquals(advanced, reopened.encodeSaveState()!!.bytes)
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
             reopened.notifyEmulationPaused().getOrThrow()
+            assertNull(reopened.pendingCheckpoint()) // Already playing, not a cold launch.
             val cold = EmulatorSession(store)
             try {
                 assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, cold.loadRom(first))
                 assertTrue(cold.hasCheckpoint())
+                val checkpoint = slot.resolveSibling("Resume")
+                val beforePause = checkpoint.readBytes()
+                assertEquals(first.sha256, cold.pendingCheckpoint())
+                cold.notifyEmulationPaused().getOrThrow()
+                assertArrayEquals(beforePause, checkpoint.readBytes())
+                assertThrows(IOException::class.java) { cold.resumeCheckpoint(other.sha256) }
+                assertEquals(first.sha256, cold.pendingCheckpoint())
                 cold.resumeCheckpoint(first.sha256)
+                assertNull(cold.pendingCheckpoint())
                 assertArrayEquals(advanced, cold.encodeSaveState()!!.bytes)
             } finally {
                 cold.destroy().getOrThrow()
@@ -229,6 +273,20 @@ class NativeRuntimeTest {
         val damaged = byteArrayOf(7, 5, 1)
         store.write(identity, save, null)
         store.retainPrevious(identity, save)
+        // Prepare a real pause checkpoint against precisely the progress
+        // that will be recovered after the damaged primary is quarantined.
+        val seed = EmulatorSession(store)
+        val prior = try {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, seed.loadRom(rom))
+            val step = seed.stepGameplayFrame(ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS),
+                ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY))
+            assertTrue(checkNotNull(step).frame.frameComplete)
+            seed.notifyEmulationPaused().getOrThrow()
+            assertTrue(seed.hasCheckpoint())
+            checkNotNull(seed.encodeSaveState()).bytes
+        } finally {
+            seed.destroy().getOrThrow()
+        }
         val primary = fixtureDir.toPath().resolve("cartridge-saves/${rom.sha256}.gbsv")
         Files.write(primary, damaged)
         val session = EmulatorSession(store)
@@ -242,6 +300,12 @@ class NativeRuntimeTest {
             }
             assertArrayEquals(damaged, Files.readAllBytes(primary))
             assertEquals(rom.sha256, session.recoverCartridge(rom.sha256, goodBackup).sha256)
+            assertEquals(rom.sha256, session.pendingCheckpoint())
+            session.notifyEmulationPaused().getOrThrow()
+            assertEquals(rom.sha256, session.pendingCheckpoint())
+            session.resumeCheckpoint(rom.sha256)
+            assertNull(session.pendingCheckpoint())
+            assertArrayEquals(prior, checkNotNull(session.encodeSaveState()).bytes)
             assertArrayEquals(goodBackup, session.exportCartridgeSaveFile()!!.bytes)
             assertArrayEquals(goodBackup, Files.readAllBytes(primary))
             val copies = SaveRecoveryCatalog(fixtureDir).list(rom.sha256).map { Files.readAllBytes(it.path) }

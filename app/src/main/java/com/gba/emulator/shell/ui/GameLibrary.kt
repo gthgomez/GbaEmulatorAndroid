@@ -85,19 +85,25 @@ internal class GameLibrary(private val context: Context) {
             val type = rows.getColumnIndexOrThrow(columns[2])
             while (rows.moveToNext()) {
                 currentCoroutineContext().ensureActive()
-                if (rows.getString(type) != Document.MIME_TYPE_DIR &&
+                if (!rows.getString(id).isNullOrBlank() && rows.getString(type) != Document.MIME_TYPE_DIR &&
                     rows.getString(name)?.endsWith(".gba", ignoreCase = true) == true
                 ) {
                     candidates += DocumentsContract.buildDocumentUriUsingTree(tree, rows.getString(id))
                 }
             }
         } ?: throw IOException("Folder unavailable")
-        val retained = candidates.isEmpty() || retain(tree)
+        return indexDocuments(candidates, candidates.isEmpty() || retain(tree))
+    }
+
+    /** A stale grant or a duplicate is local to one document. Keep the first readable
+     * location for a content identity throughout this scan. */
+    internal suspend fun indexDocuments(candidates: List<Uri>, retained: Boolean): String {
         val seen = mutableSetOf<String>()
         var skipped = 0
         for (uri in candidates) {
             currentCoroutineContext().ensureActive()
             val rom = readGame(uri, null).getOrNull()
+            currentCoroutineContext().ensureActive()
             when {
                 rom == null -> skipped++
                 seen.add(rom.sha256) -> rememberGame(rom, uri)

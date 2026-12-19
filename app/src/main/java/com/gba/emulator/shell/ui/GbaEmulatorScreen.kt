@@ -112,7 +112,10 @@ fun GbaEmulatorScreen(
         stringResource(saveTypeHintLabelRes(hint))
     }
 
-    fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
+    suspend fun applyLoadedRom(loaded: RomLoader.LoadedRom) {
+        // Recovery can make an existing checkpoint valid again. Every load
+        // must offer it before the first frame can replace that progress.
+        checkpointRom = withContext(Dispatchers.IO) { session.pendingCheckpoint() }
         romLoaded = true
         recoveryRomSha = loaded.sha256
         damagedRomSha = null
@@ -160,14 +163,24 @@ fun GbaEmulatorScreen(
                     statusText = context.getString(R.string.status_rom_rejected)
                     return@launch
                 }
-                checkpointRom = if (!active && withContext(Dispatchers.IO) { session.hasCheckpoint() }) {
-                    loaded.sha256
-                } else null
                 applyLoadedRom(loaded)
             } catch (error: java.io.IOException) {
                 damagedRomSha = session.recoverableRomSha256
                 recoveryRomSha = damagedRomSha ?: session.loadedRom?.sha256
                 statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+            } finally {
+                running = false
+            }
+        }
+    }
+
+    fun resumeFromLibrary() {
+        if (running) return
+        running = true
+        scope.launch {
+            try {
+                checkpointRom = withContext(Dispatchers.IO) { session.pendingCheckpoint() }
+                if (checkpointRom == null) onResumePlay()
             } finally {
                 running = false
             }
@@ -336,7 +349,7 @@ fun GbaEmulatorScreen(
                                 session.recoverCartridge(romSha, it)
                             }
                     }.fold(
-                        onSuccess = ::applyLoadedRom,
+                        onSuccess = { applyLoadedRom(it) },
                         onFailure = { error ->
                             statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
                         },
@@ -511,7 +524,7 @@ fun GbaEmulatorScreen(
                 }
             }
             if (romLoaded) {
-                Button(enabled = !running, onClick = onResumePlay, modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = !running, onClick = ::resumeFromLibrary, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.PlayArrow, null)
                     val action = if (session.isStopped) "Review stop" else "Resume"
                     Text("$action · ${session.loadedRom?.displayName?.substringBeforeLast('.') ?: lastMetadata?.title}")
@@ -529,7 +542,7 @@ fun GbaEmulatorScreen(
                 activeId = session.loadedRom?.sha256,
                 enabled = !running,
                 open = ::loadGame,
-                resume = onResumePlay,
+                resume = ::resumeFromLibrary,
                 scan = ::scanFolder,
                 report = { statusText = it },
             )

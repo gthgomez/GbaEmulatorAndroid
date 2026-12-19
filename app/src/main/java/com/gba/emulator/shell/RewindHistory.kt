@@ -1,7 +1,7 @@
 package com.gba.emulator.shell
 
 /** A session-local timeline. Captures never touch persistent storage. */
-internal class RewindHistory {
+internal class RewindHistory(private val clockNs: () -> Long = System::nanoTime) {
     private val entries = ArrayDeque<ByteArray>()
     private var bytes = 0
     private var frames = 0
@@ -25,15 +25,15 @@ internal class RewindHistory {
 
     inline fun step(capture: () -> ByteArray) {
         if (!enabled || !due()) return
-        val start = System.nanoTime()
+        val start = clockNs()
         try {
-            record(capture(), System.nanoTime() - start)
+            record(capture(), clockNs() - start)
         } catch (_: Exception) {
             disable("Could not capture a rewind point.")
         }
     }
 
-    fun due(): Boolean {
+    private fun due(): Boolean {
         if (++frames < 120) return false
         frames = 0
         return true

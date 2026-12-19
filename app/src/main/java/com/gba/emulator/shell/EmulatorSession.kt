@@ -7,7 +7,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Long-lived native [AndroidRuntime] handle for gameplay (not one-shot self-tests).
  * All native entry points are serialized to avoid JNI races with the frame loop.
  */
-class EmulatorSession internal constructor(private val cartridgeSaves: CartridgeSaveStore?) {
+class EmulatorSession internal constructor(
+    private val cartridgeSaves: CartridgeSaveStore?,
+    rewindClockNs: () -> Long = System::nanoTime,
+) {
     constructor() : this(null)
 
     private var handle: Long = 0L
@@ -24,7 +27,10 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     val isStopped: Boolean get() = gameplayFailure != null
 
+    // The native power-on image is a clean baseline even before the first
+    // save exists. A missing file is only expected in that initial state.
     private var persistedSave: ByteArray? = null
+    private var expectedOnDisk: ByteArray? = null
     private var lastLoadedRom: RomLoader.LoadedRom? = null
     private var romWithSaveError: RomLoader.LoadedRom? = null
 
@@ -50,7 +56,10 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
     }
 
     private val engine by lazy { GbaRuntimeBridge.nativeEngineIdentity().substringBefore(' ') }
-    private val rewind = RewindHistory()
+    private val rewind = RewindHistory(rewindClockNs)
+    // Keep the launch decision in the session. Dismissing a dialog or recreating
+    // the activity cannot choose the cartridge on the player's behalf.
+    private var atCartridgeStart = false
     private var checkpointDue = false
     private var checkpointGeneration: String? = null
     private var checkpointReadable = true
@@ -185,6 +194,10 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         slots.write(sha, engine, slot, archive(rom, slot), expected)
     }
 
+    internal fun pendingCheckpoint(): String? = synchronized(lock) {
+        if (atCartridgeStart && hasCheckpoint()) lastLoadedRom?.sha256 else null
+    }
+
     internal fun hasCheckpoint(): Boolean = synchronized(lock) {
         val rom = lastLoadedRom ?: return@synchronized false
         if (cartridgeSaves == null || !supportsStates()) return@synchronized false
@@ -240,7 +253,8 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             store.retainPrevious(identity, save)
             return
         }
-        store.write(identity, save, persistedSave)
+        store.write(identity, save, expectedOnDisk)
+        expectedOnDisk = save
         persistedSave = save
     }
 
@@ -257,6 +271,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         lastLoadedRom = null
         romWithSaveError = null
         persistedSave = null
+        expectedOnDisk = null
         persisted
     }
 
@@ -287,7 +302,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         val next = GbaRuntimeBridge.nativeCreate()
         check(next != 0L) { "nativeCreate failed" }
         return try {
-            val status = GbaRuntimeBridge.loadRom(next, loaded.bytes)
+            val status = GbaRuntimeBridge.loadGame(next, loaded.bytes)
             if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return status
             val identity = saveIdentity(next, loaded)
             val restore = try {
@@ -307,7 +322,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
                 } else if (replacement != null) {
                     val old = previousSave ?: throw IOException("Could not capture cartridge save before import")
                     cartridgeSaves?.retainPrevious(checkNotNull(identity), old)
-                    cartridgeSaves?.write(checkNotNull(identity), replacement, old)
+                    cartridgeSaves?.write(checkNotNull(identity), replacement, expectedOnDisk)
                 }
                 data
             } catch (failure: IOException) {
@@ -323,6 +338,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             }
             checkpointReadable = checkpoint.isSuccess
             checkpointGeneration = checkpoint.getOrNull()
+            atCartridgeStart = true
             checkpointDue = false
             rewind.configure(false)
             if (handle != 0L) GbaRuntimeBridge.nativeDestroy(handle)
@@ -333,6 +349,9 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             appliedButtonMask = null
             lastLoadedRom = loaded
             romWithSaveError = null
+            // A reload can carry an unwritten power-on image across runtimes.
+            // Keep its original disk expectation until an actual commit.
+            if (previousSave == null || replacement != null) expectedOnDisk = restore
             persistedSave = saved
             status
         } finally {
@@ -374,6 +393,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
 
     private fun stepLocked(maxInstructionSteps: Int): GbaRuntimeBridge.FrameResult {
         failedFrame?.let { return it }
+        atCartridgeStart = false
         return GbaRuntimeBridge.stepFrame(handle, maxInstructionSteps).also { frame ->
             if (!frame.frameComplete) {
                 failedFrame = frame
@@ -477,6 +497,7 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
             return GbaRuntimeBridge.loadSaveState(handle, stateBytes).also {
                 if (it == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
                     failedFrame = null
+                    atCartridgeStart = false
                     checkpointDue = true
                 }
             }

@@ -9,6 +9,8 @@ final class GbaRuntimeBridge {
     private static native long nativeCreate();
     private static native void nativeDestroy(long handle);
     private static native int nativeLoadRom(long handle, byte[] bytes);
+    private static native int nativeLoadRomAt(long handle, byte[] bytes, byte[] calendar);
+    private static native boolean nativeSupportsRtcSeed();
     private static native int nativeSeedDemoEnvironment(long handle);
     private static native int nativeSetButtonMask(long handle, int mask);
     private static native long[] nativeStepFrame(long handle, int budget);
@@ -36,6 +38,38 @@ final class GbaRuntimeBridge {
         while (rom.remaining() > 4) rom.putInt(0xe2800001);
         rom.putInt(0xeafffffb);
         return rom.array();
+    }
+
+    private static void clockBoot() {
+        byte[] first = {24, 2, 28, 3, 23, 59, 59};
+        byte[] later = {24, 2, 29, 4, 0, 0, 0};
+        byte[] rom = fixture();
+        long handle = nativeCreate();
+        require(handle != 0, "RTC runtime");
+        try {
+            require(nativeLoadRom(handle, rom) == 0, "plain ROM");
+            long plain = nativeSessionStateHash(handle);
+            require(nativeLoadRomAt(handle, rom, first) == 0 &&
+                nativeSessionStateHash(handle) == plain, "unmarked cartridge has no clock");
+            byte[] marker = "SIIRTC_V001".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            System.arraycopy(marker, 0, rom, rom.length - marker.length, marker.length);
+            require(nativeLoadRomAt(handle, rom, first) == 0, "RTC launch");
+            long initial = nativeSessionStateHash(handle);
+            if (nativeSupportsRtcSeed()) {
+                require(nativeLoadRomAt(handle, rom, new byte[6]) == 1 &&
+                    nativeSessionStateHash(handle) == initial, "incomplete calendar rejected atomically");
+                require(nativeLoadRomAt(handle, rom, new byte[7]) == 1 &&
+                    nativeSessionStateHash(handle) == initial, "invalid calendar rejected atomically");
+            }
+            require(nativeLoadRomAt(handle, rom, later) == 0, "later RTC launch");
+            require((nativeSessionStateHash(handle) != initial) == nativeSupportsRtcSeed(),
+                "only RTC-capable engines apply the launch calendar");
+            require(nativeLoadRomAt(handle, rom, first) == 0 &&
+                nativeSessionStateHash(handle) == initial, "same ROM and clock replay");
+            System.out.println("RTC seed supported=" + nativeSupportsRtcSeed() + " checks passed");
+        } finally {
+            nativeDestroy(handle);
+        }
     }
 
     private static void boundedStart() {
@@ -118,6 +152,7 @@ final class GbaRuntimeBridge {
     public static void main(String[] args) {
         System.loadLibrary("bridge");
         System.out.println(nativeEngineIdentity());
+        clockBoot();
         boundedStart();
         require(replay(true, 180) == replay(true, 180), "divergent replay");
         require(replay(false, 30) == replay(false, 30), "divergent silence control");

@@ -24,13 +24,51 @@ class DiagnosticsTest {
     }
 
     @Test fun baselineFlagsSlowdownDivergenceAndSaveFailure() {
-        val good = ProbeResult("fixture1", 60.0, 15000, 18000, 12L, true)
+        val good = ProbeResult("fixture1", 2_000_000_000L, 15000, 18000, 12L, true)
         assertTrue(good.compareToBaseline(good).startsWith("No regression"))
-        assertTrue(good.copy(fps = 30.0).compareToBaseline(good).contains("throughput"))
+        assertTrue(good.copy(timedNs = 4_000_000_000L).compareToBaseline(good).contains("throughput"))
         assertTrue(good.copy(p95Us = 25000).compareToBaseline(good).contains("p95"))
         assertTrue(good.copy(output = 0).compareToBaseline(good).contains("output"))
         assertTrue(good.copy(savesOk = false).compareToBaseline(good).contains("save"))
         assertTrue(good.copy(workload = "fixture2").compareToBaseline(good).contains("skipped"))
+    }
+
+    private val build = ProbeBuild(42, "a".repeat(40), "b".repeat(40) + " development lock=" + "c".repeat(40),
+        35, "arm64-v8a", "debug")
+    private val probe = ProbeResult("fixture1", 1_999_999_999L, 15000, 18000, -12L, true, Long.MIN_VALUE)
+
+    @Test fun selectedProbeKeepsExactEvidenceAcrossUpdatesAndRejectsChangedRuntime() {
+        val baseline = ProbeBaseline.select(build, probe)
+        val saved = checkNotNull(ProbeBaseline.decode(baseline.encode()))
+        assertEquals(baseline, saved)
+        val newer = build.copy(version = 43, app = "d".repeat(40), engine = build.engine.replace('b', 'e'))
+        val report = saved.report(probe, newer)
+        assertTrue(report.startsWith("No regression"))
+        assertTrue(report.contains(build.app) && report.contains(build.engine))
+        assertTrue(report.contains("1999999999 ns") && report.contains("15000/18000"))
+        assertTrue(report.contains(probe.workloadDigest))
+        assertTrue(saved.report(probe.copy(workload = "fixture2"), newer).contains("skipped"))
+        assertTrue(saved.report(probe.copy(machine = 22), newer).contains("machine hash changed"))
+        for (changed in listOf(build.copy(api = 36), build.copy(type = "release"),
+            build.copy(arch = "x86_64"), build.copy(arch = "unavailable"))) {
+            assertTrue(saved.report(probe, changed).contains("skipped"))
+        }
+        assertEquals("arm64-v8a", probeArchitecture("aarch64"))
+        assertEquals("unavailable", probeArchitecture("/sdcard/game.gba"))
+    }
+
+    @Test fun damagedOrUntrustedBaselineNeverEntersReport() {
+        val selected = ProbeBaseline.select(build, probe)
+        val raw = selected.encode()
+        for (invalid in listOf(raw + "|token", raw.replace(build.engine, "content://private"),
+            raw.replace(build.app, "/sdcard/game.gba"), raw.replace("debug", "debug\nsecret"),
+            raw.replace("arm64-v8a", "serial=1234"), raw.replace(probe.workloadDigest, "secret"),
+            selected.copy(timedNs = 0).encode(), selected.copy(p99 = 2).encode(), "x".repeat(513))) {
+            assertEquals(null, ProbeBaseline.decode(invalid))
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            ProbeBaseline.select(build, probe.copy(savesOk = false))
+        }
     }
 
     @Test fun soakOnlyCountsActiveTimeAndStopsAfterHour() {

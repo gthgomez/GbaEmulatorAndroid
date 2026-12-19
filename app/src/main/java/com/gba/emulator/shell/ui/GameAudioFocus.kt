@@ -13,6 +13,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 
+/** Main-thread state for one Android request. A permanent loss requires an
+ * explicit new request (resume or unmute), even if a stale GAIN arrives. */
+internal class AudioFocusLease {
+    private var attached = true
+
+    fun initial(result: Int): Boolean {
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_FAILED) close()
+        return attached && result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    fun change(event: Int): Boolean {
+        if (event == AudioManager.AUDIOFOCUS_LOSS) close()
+        return attached && event == AudioManager.AUDIOFOCUS_GAIN
+    }
+
+    fun close() { attached = false }
+}
+
 /** Focus callbacks only update desired state. The gameplay worker alone owns the Oboe stream. */
 @Composable
 internal fun rememberGameAudioFocus(wanted: Boolean): Boolean {
@@ -21,7 +39,7 @@ internal fun rememberGameAudioFocus(wanted: Boolean): Boolean {
     DisposableEffect(context, wanted) {
         val manager = context.getSystemService(AudioManager::class.java)
         if (!wanted || manager == null) return@DisposableEffect onDispose {}
-        var attached = true
+        val lease = AudioFocusLease()
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
@@ -30,12 +48,12 @@ internal fun rememberGameAudioFocus(wanted: Boolean): Boolean {
             .setAcceptsDelayedFocusGain(true)
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener({ event ->
-                if (attached) granted = event == AudioManager.AUDIOFOCUS_GAIN
+                granted = lease.change(event)
             }, Handler(Looper.getMainLooper()))
             .build()
-        granted = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        granted = lease.initial(manager.requestAudioFocus(request))
         onDispose {
-            attached = false
+            lease.close()
             manager.abandonAudioFocusRequest(request)
         }
     }

@@ -6,7 +6,11 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 
 internal class ControllerInput : InputManager.InputDeviceListener {
-    private data class Pad(var keys: Int = 0, var axes: Int = 0)
+    private class Pad {
+        var keys = 0
+        val buttons = GameplayKeypad.Source()
+        val axes = GameplayKeypad.Source()
+    }
 
     private val pads = mutableMapOf<Int, Pad>()
     private var target: GameplayKeypad? = null
@@ -45,30 +49,40 @@ internal class ControllerInput : InputManager.InputDeviceListener {
         if (pressed && repeatCount > 0) return true
         val pad = pads.getOrPut(deviceId) { Pad() }
         pad.keys = if (pressed) pad.keys or bit else pad.keys and bit.inv()
-        updateMask()
+        target?.publish(pad.buttons, pad.keys)
         return true
     }
 
     fun motion(event: MotionEvent): Boolean {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false
+        return joystick(event.deviceId, event.actionMasked, event::getAxisValue)
+    }
+
+    internal inline fun joystick(deviceId: Int, action: Int, axis: (Int) -> Float): Boolean {
         if (target == null) return false
-        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
-        val pad = pads.getOrPut(event.deviceId) { Pad() }
-        pad.axes = profile.axes(
-            event.getAxisValue(MotionEvent.AXIS_X),
-            event.getAxisValue(MotionEvent.AXIS_Y),
-            event.getAxisValue(MotionEvent.AXIS_HAT_X),
-            event.getAxisValue(MotionEvent.AXIS_HAT_Y),
-            maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),
-            maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)),
+        if (action == MotionEvent.ACTION_CANCEL) return cancelAxes(deviceId)
+        if (action != MotionEvent.ACTION_MOVE) return false
+        val mask = profile.axes(
+            axis(MotionEvent.AXIS_X),
+            axis(MotionEvent.AXIS_Y),
+            axis(MotionEvent.AXIS_HAT_X),
+            axis(MotionEvent.AXIS_HAT_Y),
+            maxOf(axis(MotionEvent.AXIS_LTRIGGER), axis(MotionEvent.AXIS_BRAKE)),
+            maxOf(axis(MotionEvent.AXIS_RTRIGGER), axis(MotionEvent.AXIS_GAS)),
         )
-        updateMask()
+        updateAxes(deviceId, mask)
         return true
     }
 
-    private fun currentMask() = pads.values.fold(0) { combined, pad -> combined or pad.keys or pad.axes }
+    private fun updateAxes(deviceId: Int, mask: Int) {
+        target?.publish(pads.getOrPut(deviceId) { Pad() }.axes, mask)
+    }
 
-    private fun updateMask() {
-        target?.setController(currentMask())
+    private fun cancelAxes(deviceId: Int): Boolean {
+        val pad = pads[deviceId] ?: return false
+        // The stick can already be neutral while its deflection is still queued.
+        target?.cancel(pad.axes)
+        return true
     }
 
     fun clear() {
@@ -79,6 +93,7 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     override fun onInputDeviceAdded(deviceId: Int) = Unit
     override fun onInputDeviceChanged(deviceId: Int) = onInputDeviceRemoved(deviceId)
     override fun onInputDeviceRemoved(deviceId: Int) {
-        if (pads.remove(deviceId) != null) target?.resyncController(currentMask())
+        val pad = pads.remove(deviceId) ?: return
+        target?.cancel(pad.axes, pad.buttons)
     }
 }

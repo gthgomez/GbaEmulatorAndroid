@@ -1,6 +1,8 @@
 package com.gba.emulator.shell.ui
 
 import com.gba.emulator.shell.ApuAudioEngine
+import com.gba.emulator.shell.AudioPlaybackMode
+import com.gba.emulator.shell.PlaybackSpeedController
 import java.util.Locale
 
 /** One active run, excluding previous visits and pauses. No game or device identifiers. */
@@ -28,22 +30,30 @@ internal data class GameplaySnapshot(
     val presentationFps get() = posted * 1e9 / elapsedNanos.coerceAtLeast(1L)
 
     fun report() = buildString {
-        appendLine("Last active run • ${elapsedNanos / 1_000_000} ms • ending at $speed / $mode")
-        appendLine("Guest $guestFrames • %.2f fps • Canvas posts $posted • %.2f fps".format(
-            Locale.ROOT, guestFps, presentationFps))
+        val rate = PlaybackSpeedController.PlaybackSpeed.entries.find { it.label == speed }?.label ?: "unavailable"
+        val playback = AudioPlaybackMode.entries.find { it.name == mode }?.name ?: "unavailable"
+        fun timing(count: Long, p95: Long, p99: Long) = if (count == 0L) "unavailable" else "$p95/$p99"
+        appendLine("Last active run • ${elapsedNanos / 1_000_000} ms • ending at $rate / $playback")
+        if (elapsedNanos > 0) {
+            appendLine("Guest $guestFrames • %.2f fps • Canvas posts $posted • %.2f fps".format(
+                Locale.ROOT, guestFps, presentationFps))
+        } else appendLine("Guest and Canvas post rates unavailable")
         appendLine("Guest gaps >50 ms $stalls • discarded pacing ${discardedNanos / 1_000_000} ms")
         appendLine("Recent p95/p99 µs (up to $WINDOW samples)")
-        appendLine("Step + JNI $stepP95Micros/$stepP99Micros • guest gap $intervalP95Micros/$intervalP99Micros")
+        appendLine("Step + JNI ${timing(guestFrames, stepP95Micros, stepP99Micros)} • " +
+            "guest gap ${timing(guestFrames, intervalP95Micros, intervalP99Micros)}")
         with(presentation) {
-            appendLine("Post gap ${gap.p95}/${gap.p99} • Canvas lock ${lock.p95}/${lock.p99} • draw + post incl. lock ${draw.p95}/${draw.p99}")
-            appendLine("Post gaps >50 ms $stalls • unavailable $unavailable • lock failures $failed • skipped $skipped")
+            appendLine("Post gap ${timing(posted, gap.p95, gap.p99)} • Canvas lock ${timing(posted, lock.p95, lock.p99)} • " +
+                "draw + post incl. lock ${timing(posted, draw.p95, draw.p99)}")
+            appendLine("Post gaps >50 ms $stalls • surface unavailable $unavailable • lock failures $failed • skipped $skipped")
         }
         appendLine("Last keypad transition to matching Canvas post (proxy) µs ${lastInputToPostMicros ?: "unavailable"}")
         appendLine("Audio underrun callbacks $underruns • overflows $overflows • frames without stream $unavailableAudioFrames")
         if (audio == null) append("Output stream unavailable or muted")
         else with(audio) {
-            appendLine("Stream $stream • $queuedFrames frames queued • $underrunFrames missing • $droppedFrames dropped • $trimmedFrames trimmed")
-            append("Callbacks $callbackCount • slowest ${maxCallbackNanos / 1000} µs • buffer $bufferFrames frames")
+            appendLine("Output • $queuedFrames frames queued • $underrunFrames missing • $droppedFrames dropped • $trimmedFrames trimmed")
+            val slowest = if (callbackCount > 0) "${maxCallbackNanos / 1000} µs" else "unavailable"
+            append("Callbacks $callbackCount • slowest $slowest • buffer $bufferFrames frames")
         }
     }
 }

@@ -19,3 +19,25 @@ Open a permitted local game from the library. Tap **Pause** or use the Android B
 5. Compare the same section at 1× with each display option. Listen for repeated gaps through the phone speaker and a headset. Record the orientation, settings and observed behavior with the [diagnostics](diagnostics.md) report.
 
 Synthetic input and hosted Android tests do not establish physical touch latency, vibration strength, controller behavior or sound quality.
+
+## Cartridge clock and restarts
+
+On a core with calendar input, starting a cartridge marked with the standard
+`SIIRTC_V` library signature sets its clock to the phone's local date and time.
+This also applies when restarting a cartridge. Older cores keep their original
+behavior. A phone year outside 2000–2099 uses the core's default clock.
+Cartridges without the marker gain no clock.
+
+Time follows emulated cycles while playing. Pausing freezes the clock and
+fast-forward speeds it up. Snapshots and rewind restore the saved time exactly.
+A fresh cartridge start samples local time again. A change of time zone,
+manual edits to the guest clock or extended fast-forward can therefore make
+time go backward relative to a previous save. The cartridge backup contains
+only game data and cannot preserve a clock offset.
+
+To check an owned game with a visible clock, use disposable progress at 1×.
+Record the in-game time and any clock warning, save in the game and pause.
+Close the app and wait several minutes. Relaunch the same game and choose
+**Use cartridge** if prompted. Check whether the in-game clock advanced and
+whether the warning appeared. A snapshot resume tests a different behavior.
+No retail clock warning has been verified as resolved.
