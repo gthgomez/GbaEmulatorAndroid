@@ -83,12 +83,14 @@ class GameplayDocumentTest {
                 }
             }
             requireSpeed("1×")
+            requirePresentedBars()
             val boost = boundsOf(boostLabel)
             withPointers(listOf(boost.centerX() to boost.centerY())) {
                 requireSpeed("2×")
                 requireNode("temporary speed while held") { it.text?.toString() in listOf("2×", "2x") }
             }
             requireSpeed("1×")
+            requireGone("temporary speed badge") { it.text?.toString() in listOf("2×", "2x") }
             assertTrue("Cancelling a hold must release fast-forward",
                 awaitNode(250) { it.text?.toString() in listOf("2×", "2x") } == null)
             click("Pause for persistent speed") { it.contentDescription?.toString() == "Pause game" }
@@ -280,6 +282,13 @@ class GameplayDocumentTest {
         }
     }
 
+    // The speed chip can appear and disappear while the finger is still down.
+    // Accessibility event batching can retain old virtual Compose descendants.
+    private fun freshRoot(): AccessibilityNodeInfo? {
+        if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        return automation.rootInActiveWindow
+    }
+
     private fun findNode(
         node: AccessibilityNodeInfo?,
         predicate: (AccessibilityNodeInfo) -> Boolean,
@@ -295,7 +304,7 @@ class GameplayDocumentTest {
     private fun awaitNode(timeout: Long, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         val deadline = SystemClock.uptimeMillis() + timeout
         do {
-            findNode(automation.rootInActiveWindow, predicate)?.let { return it }
+            findNode(freshRoot(), predicate)?.let { return it }
             SystemClock.sleep(100)
         } while (SystemClock.uptimeMillis() < deadline)
         return null
@@ -307,11 +316,17 @@ class GameplayDocumentTest {
         }
 
     private fun windowControls(): String {
-        val root = automation.rootInActiveWindow ?: return "No active window"
+        val root = freshRoot() ?: return "No active window"
         val controls = linkedSetOf<String>()
         fun inspect(node: AccessibilityNodeInfo?) {
             if (node == null || controls.size >= 60) return
             val id = node.viewIdResourceName?.substringAfterLast('/')
+            if (node.contentDescription?.toString() == "Hold for double speed at 1×") {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                val speed = androidx.core.view.accessibility.AccessibilityNodeInfoCompat.wrap(node).stateDescription
+                controls += "speed($speed,enabled=${node.isEnabled},$bounds)"
+            }
+            if (node.text?.toString() in listOf("1×", "2×", "4×")) controls += "badge=${node.text}"
             if (id != null && node.isVisibleToUser) {
                 controls += "$id(enabled=${node.isEnabled},selected=${node.isSelected})"
             }
@@ -336,7 +351,7 @@ class GameplayDocumentTest {
     private fun requireGone(description: String, predicate: (AccessibilityNodeInfo) -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         do {
-            val root = automation.rootInActiveWindow
+            val root = freshRoot()
             if (root != null && root.isVisibleToUser && findNode(root, predicate) == null) return
             SystemClock.sleep(100)
         } while (SystemClock.uptimeMillis() < deadline)
