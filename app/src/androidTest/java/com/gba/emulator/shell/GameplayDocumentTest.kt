@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -60,20 +61,33 @@ class GameplayDocumentTest {
             requireNode("game title") { it.text?.toString() == "PERSISTTEST" }
             requirePresentedBars()
 
+            assertTrue("Back did not reach the gameplay route", automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+            requireNode("paused menu") { it.text?.toString() == "Paused" }
+            click("1× playback") { it.contentDescription?.toString() == "Play at normal speed, 1 times" }
+            click("Resume at normal speed") { it.isEnabled && it.text?.toString() == "Resume" }
+            val boost = boundsOf("Hold for double speed at 1×")
+            withPointers(listOf(boost.centerX() to boost.centerY())) {
+                requireNode("temporary speed while held") { it.text?.toString() in listOf("2×", "2x") }
+            }
+            automation.waitForIdle(300, 5_000)
+            assertTrue("Cancelling a hold must release fast-forward",
+                awaitNode(250) { it.text?.toString() in listOf("2×", "2x") } == null)
+            click("Pause for persistent speed") { it.contentDescription?.toString() == "Pause game" }
             click("2× playback") { it.contentDescription?.toString() == "Play at double speed, 2 times" }
+            click("Resume gameplay") { it.isEnabled && it.text?.toString() == "Resume" }
             requireNode("fast-forward indicator") { it.text?.toString() in listOf("2×", "2x") }
             tap("A Button", holdMillis = 200) { it.contentDescription?.toString() == "A Button" }
             requirePresentedBars(first = Color.GREEN)
             tap("D-pad Up", holdMillis = 200) { it.contentDescription?.toString() == "D-pad Up" }
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
-            click("Restart") { it.contentDescription?.toString() == "Restart" }
+            restart("Restart")
             requirePresentedBars()
             gamepadKey(KeyEvent.KEYCODE_BUTTON_A)
             requirePresentedBars(first = Color.GREEN)
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
             requirePresentedBars(first = Color.GREEN, second = Color.YELLOW)
 
-            click("Restart before backgrounding") { it.contentDescription?.toString() == "Restart" }
+            restart("Restart before backgrounding")
             requirePresentedBars()
             gamepadKey(KeyEvent.KEYCODE_BUTTON_A)
             requirePresentedBars(first = Color.GREEN)
@@ -91,7 +105,7 @@ class GameplayDocumentTest {
             rotated = automation.setRotation(UiAutomation.ROTATION_FREEZE_90)
             assertTrue("The test display could not rotate", rotated)
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
-            click("Restart in landscape") { it.contentDescription?.toString() == "Restart" }
+            restart("Restart in landscape")
             requirePresentedBars(landscape = true)
             tap("landscape A", 200) { it.contentDescription?.toString() == "A Button" }
             requirePresentedBars(landscape = true, first = Color.GREEN)
@@ -102,11 +116,29 @@ class GameplayDocumentTest {
                 requirePresentedBars(landscape = true, first = Color.MAGENTA, second = Color.YELLOW)
             }
             requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
+            restart("Restart for multi-touch")
+            requirePresentedBars(landscape = true)
+            val start = boundsOf("Start Button")
+            val up = boundsOf("D-pad Up")
+            val right = boundsOf("D-pad Right")
+            val shoulder = boundsOf("R Shoulder Button")
+            val action = boundsOf("A Button")
+            withPointers(listOf(
+                start.centerX() to start.centerY(),
+                right.centerX() to up.centerY(),
+                shoulder.centerX() to shoulder.centerY(),
+                action.centerX() to action.centerY(),
+            )) {
+                // Start temporarily overrides the first colour, and diagonal Up latches the second.
+                requirePresentedBars(landscape = true, first = Color.MAGENTA, second = Color.YELLOW)
+            }
+            // ACTION_CANCEL must release Start. A must also have latched under the held chord.
+            requirePresentedBars(landscape = true, first = Color.GREEN, second = Color.YELLOW)
             gamepadKey(KeyEvent.KEYCODE_BUTTON_B)
             awaitGuestStop()
             tap("A while stopped", 200) { it.contentDescription?.toString() == "A Button" }
             gamepadKey(KeyEvent.KEYCODE_DPAD_UP)
-            click("Restart stopped guest") { it.contentDescription?.toString() == "Restart" }
+            restart("Restart stopped guest")
             requirePresentedBars(landscape = true)
             // A fresh input and its release distinguish the running guest from a retained surface.
             gamepadKey(KeyEvent.KEYCODE_BUTTON_START) {
@@ -118,6 +150,13 @@ class GameplayDocumentTest {
             context.contentResolver.delete(invalid, null, null)
             valid?.let { context.contentResolver.delete(it, null, null) }
         }
+    }
+
+    private fun restart(description: String) {
+        click("Pause before $description") { it.contentDescription?.toString() == "Pause game" }
+        click(description) { it.isEnabled && it.contentDescription?.toString() == "Restart" }
+        click("Confirm $description") { it.isEnabled && it.text?.toString() == "Restart now" }
+        requireNode("Return to gameplay") { it.contentDescription?.toString() == "Pause game" }
     }
 
     private fun awaitActivityStage(stage: Stage) {
@@ -305,6 +344,47 @@ class GameplayDocumentTest {
         kotlin.math.abs(Color.red(pixel) - Color.red(expected)) < 48 &&
             kotlin.math.abs(Color.green(pixel) - Color.green(expected)) < 48 &&
             kotlin.math.abs(Color.blue(pixel) - Color.blue(expected)) < 48
+
+    private fun boundsOf(label: String) = Rect().also { bounds ->
+        requireNode(label) { it.contentDescription?.toString() == label }.getBoundsInScreen(bounds)
+        check(!bounds.isEmpty) { "$label has no visible bounds" }
+    }
+
+    private fun withPointers(points: List<Pair<Int, Int>>, held: () -> Unit) {
+        val start = SystemClock.uptimeMillis()
+        val ids = Array(points.size) { index ->
+            MotionEvent.PointerProperties().apply {
+                id = index
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        val coords = Array(points.size) { index ->
+            MotionEvent.PointerCoords().apply {
+                x = points[index].first.toFloat()
+                y = points[index].second.toFloat()
+                pressure = 1f
+                size = 1f
+            }
+        }
+        fun send(count: Int, action: Int) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, count,
+                ids, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try {
+                assertTrue("Touch did not reach display", automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        send(1, MotionEvent.ACTION_DOWN)
+        try {
+            for (index in 1 until points.size) {
+                send(index + 1, MotionEvent.ACTION_POINTER_DOWN or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+            }
+            held()
+        } finally {
+            send(points.size, MotionEvent.ACTION_CANCEL)
+        }
+    }
 
     private fun gamepadKey(code: Int, whileHeld: () -> Unit = {}) {
         val start = SystemClock.uptimeMillis()

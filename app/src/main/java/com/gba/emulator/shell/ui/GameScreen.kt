@@ -2,85 +2,46 @@ package com.gba.emulator.shell.ui
 
 import android.content.Context
 import android.util.Log
-import java.util.concurrent.Executors
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.channels.Channel
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.gba.emulator.shell.ApuAudioEngine
-import com.gba.emulator.shell.AudioPlaybackMode
-import com.gba.emulator.shell.BuildConfig
-import com.gba.emulator.shell.ControllerInput
-import com.gba.emulator.shell.EmulatorSession
-import com.gba.emulator.shell.GbaRuntimeBridge
-import com.gba.emulator.shell.GameplayKeypad
-import com.gba.emulator.shell.PlaybackSpeedController
-import com.gba.emulator.shell.PlaytestDataLogger
+import com.gba.emulator.shell.*
 import com.gba.emulator.shell.R
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val LOG_TAG = "FlowframeEmu"
-private const val DEBUG_OVERLAY_AUTO_HIDE_MS = 3_000L
-private const val PREFS_NAME = "gameplay"
 private const val PREFS_SPEED = "playback_speed"
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GameScreen(
     session: EmulatorSession,
@@ -90,17 +51,29 @@ internal fun GameScreen(
     onExit: () -> Unit,
 ) {
     var hasPresentedFrame by remember { mutableStateOf(false) }
-    var overlayText by remember { mutableStateOf("") }
+    var overlayText by rememberSaveable { mutableStateOf("") }
     var debugOverlay by remember { mutableStateOf("") }
-    var showDebugOverlay by remember { mutableStateOf(BuildConfig.DEBUG) }
-    var running by remember { mutableStateOf(true) }
-    var ignoreAbnormalStop by remember { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var stopped by rememberSaveable { mutableStateOf(false) }
+    var loopActive by remember { mutableStateOf(false) }
+    var reloading by remember { mutableStateOf(false) }
+    val running = !menuOpen && !stopped
     var restartGeneration by remember { mutableIntStateOf(0) }
-    var audioMode by remember { mutableStateOf(AudioPlaybackMode.Sync) }
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-    var playbackSpeed by remember { mutableStateOf(loadPersistedSpeed(prefs)) }
-    val controls by rememberUpdatedState(GameplayLoop.Controls(playbackSpeed, audioMode))
+    val gameId = remember(session) { session.loadedRom?.sha256 }
+    val prefs = remember { gameplayPreferences(context, gameId) }
+    val display = remember { context.getSharedPreferences("gameControls", Context.MODE_PRIVATE) }
+    val profiles = remember { PlayPreferences(display) }
+    var gamepad by remember { mutableStateOf(profiles.gamepad()) }
+    var integerScale by remember { mutableStateOf(display.getBoolean("integer", false)) }
+    var lcdFilter by remember { mutableStateOf(display.getBoolean("lcd", false)) }
+    var audioMode by remember { mutableStateOf(AudioPlaybackMode.entries.firstOrNull {
+        it.name == prefs.getString("audio", null)
+    } ?: AudioPlaybackMode.Sync) }
+    var selectedSpeed by remember { mutableStateOf(loadPersistedSpeed(prefs)) }
+    var boosting by remember { mutableStateOf(false) }
+    val playbackSpeed = if (boosting && selectedSpeed == PlaybackSpeedController.PlaybackSpeed.One)
+        PlaybackSpeedController.PlaybackSpeed.Two else selectedSpeed
     val viewportController = remember { GameViewportSurfaceController() }
     val audioEngine = remember { ApuAudioEngine() }
     val emulation = remember {
@@ -116,15 +89,29 @@ internal fun GameScreen(
     val stopReasonTemplate = stringResource(R.string.game_stop_reason)
     val debugOverlayTemplate = stringResource(R.string.game_debug_overlay)
     val loadingGraphicsText = stringResource(R.string.game_loading_graphics)
-    val steadyMusicHelper = stringResource(R.string.game_steady_music_helper)
     val activity = context.findActivity()
     val window = activity?.window
     val lifecycleOwner = LocalLifecycleOwner.current
-    val keypad = remember(session, running, lifecycleOwner, ignoreAbnormalStop, restartGeneration, activeRoute) {
+    val keypad = remember(session, running, lifecycleOwner, restartGeneration, activeRoute) {
         GameplayKeypad()
     }
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val pausedByLifecycle = !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val acceptingInput = hasPresentedFrame && running && activeRoute && !pausedByLifecycle && focused
+    TrackPlaytime(gameId, activeRoute && running && !pausedByLifecycle)
+    val audioFocused = rememberGameAudioFocus(
+        running && activeRoute && !pausedByLifecycle && audioMode != AudioPlaybackMode.Mute &&
+            playbackSpeed != PlaybackSpeedController.PlaybackSpeed.Max,
+    )
+    val controls by rememberUpdatedState(
+        GameplayLoop.Controls(playbackSpeed, if (audioFocused) audioMode else AudioPlaybackMode.Mute),
+    )
+    SideEffect {
+        viewportController.integerScale = integerScale
+        viewportController.lcdFilter = lcdFilter
+    }
 
     DisposableEffect(lifecycleOwner, keypad) {
         val observer = LifecycleEventObserver { _, event ->
@@ -137,25 +124,25 @@ internal fun GameScreen(
         }
     }
 
-    SideEffect {
-        if (window == null) {
-            return@SideEffect
-        }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
+    DisposableEffect(window) {
+        val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val previousBehavior = bars?.systemBarsBehavior
+        val lightStatus = bars?.isAppearanceLightStatusBars
+        val lightNavigation = bars?.isAppearanceLightNavigationBars
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        bars?.apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
         }
-    }
-
-    DisposableEffect(window) {
-        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            if (window != null) {
-                WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = true
-                    isAppearanceLightNavigationBars = true
-                }
+            bars?.apply {
+                show(WindowInsetsCompat.Type.systemBars())
+                previousBehavior?.let { systemBarsBehavior = it }
+                lightStatus?.let { isAppearanceLightStatusBars = it }
+                lightNavigation?.let { isAppearanceLightNavigationBars = it }
             }
         }
     }
@@ -179,16 +166,22 @@ internal fun GameScreen(
         }
     }
 
-    LaunchedEffect(debugOverlay) {
-        if (!BuildConfig.DEBUG || debugOverlay.isEmpty()) {
-            return@LaunchedEffect
-        }
-        showDebugOverlay = true
-        delay(DEBUG_OVERLAY_AUTO_HIDE_MS)
-        showDebugOverlay = false
+    fun pause() {
+        controller.detach(keypad)
+        boosting = false
+        menuOpen = true
     }
 
-    BackHandler(onBack = onExit)
+    fun newTimeline() {
+        overlayText = ""
+        stopped = false
+        hasPresentedFrame = false
+        restartGeneration += 1
+        viewportController.invalidate(restartGeneration)
+        menuOpen = false
+    }
+
+    BackHandler(enabled = activeRoute && !menuOpen, onBack = ::pause)
 
     LaunchedEffect(updates) {
         for (metrics in updates) {
@@ -219,12 +212,13 @@ internal fun GameScreen(
     LaunchedEffect(keypad) {
         if (!running || !activeRoute) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            controller.attach(keypad)
+            loopActive = true
+            controller.attach(keypad, gamepad)
             val failure = try {
                 withContext(emulation) {
                     GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
                         .run(
-                            romTitle, restartGeneration, ignoreAbnormalStop, { controls }, keypad,
+                            romTitle, restartGeneration, false, { controls }, keypad,
                             reportSaveError = { error ->
                                 Log.w(LOG_TAG, "Cartridge save could not be written", error)
                                 scope.launch { overlayText = "Cartridge save could not be written. ${error.message}" }
@@ -233,6 +227,7 @@ internal fun GameScreen(
                 }
             } finally {
                 controller.detach(keypad)
+                loopActive = false
             } ?: return@repeatOnLifecycle
             overlayText = if (failure.status != GbaRuntimeBridge.RuntimeStatus.Ok) {
                 String.format(runtimeErrorTemplate, failure.status.name)
@@ -243,260 +238,134 @@ internal fun GameScreen(
                 )
             }
             Log.w(LOG_TAG, overlayText)
-            running = false
+            stopped = true
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(FlowframeColors.PlayStageBlack),
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(FlowframeColors.PlayStageBlack).safeContentPadding(),
     ) {
-        TopAppBar(
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = romTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = FlowframeColors.ViewportOverlay,
-                    )
-                    if (playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One) {
-                        Text(
-                            text = playbackSpeed.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = FlowframeColors.AccentSpeed,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
-                }
-            },
-            navigationIcon = {
-                IconButton(onClick = onExit) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.exit_game),
-                        tint = FlowframeColors.ViewportOverlay,
-                    )
-                }
-            },
-            actions = {
-                IconButton(
-                    onClick = {
-                        if (!running && overlayText.isEmpty()) return@IconButton
-                        controller.detach(keypad)
-                        running = false
-                        overlayText = ""
-                        scope.launch {
-                            val reload = withContext(emulation) { runCatching { session.reloadLastRom() } }
-                            val status = reload.getOrElse { error ->
-                                overlayText = error.message ?: "Restart failed"
-                                return@launch
-                            }
-                            if (status != GbaRuntimeBridge.RuntimeStatus.Ok) {
-                                overlayText = String.format(runtimeErrorTemplate, status.name)
-                                return@launch
-                            }
-                            ignoreAbnormalStop = false
-                            hasPresentedFrame = false
-                            restartGeneration += 1
-                            viewportController.invalidate(restartGeneration)
-                            running = true
-                        }
-                    },
-                    modifier = Modifier.padding(end = 8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = stringResource(R.string.restart_game),
-                        tint = FlowframeColors.ViewportOverlay,
-                    )
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = FlowframeColors.PlayStageBlack,
-                titleContentColor = FlowframeColors.ViewportOverlay,
-                navigationIconContentColor = FlowframeColors.ViewportOverlay,
-            ),
-        )
-
-        val playbackOptions: @Composable () -> Unit = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(FlowframeColors.ChromeBar)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.game_steady_music),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FlowframeColors.ChromeText,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = audioMode == AudioPlaybackMode.SteadyMusic,
-                    onCheckedChange = { enabled ->
-                        audioMode = if (enabled) {
-                            AudioPlaybackMode.SteadyMusic
-                        } else {
-                            AudioPlaybackMode.Sync
-                        }
-                    },
-                )
+        val wide = maxWidth > maxHeight
+        var touch by remember(wide) { mutableStateOf(profiles.profile(wide)) }
+        val deck = if (wide || !touch.visible) 0.dp else minOf(360.dp, maxHeight * 0.48f)
+        // Keep the SurfaceView mounted while the menu is open. On short screens the
+        // controls overlay letterboxing instead of reducing the game to half the width.
+        Box(
+            Modifier.fillMaxSize().padding(top = if (deck > 0.dp) 48.dp else 0.dp, bottom = deck),
+            contentAlignment = Alignment.Center,
+        ) {
+            GameViewportSurface(controller = viewportController, modifier = Modifier.fillMaxSize())
+            if (!hasPresentedFrame && !stopped) {
+                Text(loadingGraphicsText, color = FlowframeColors.ViewportOverlay)
             }
-            SpeedSelectorRow(
-                selected = playbackSpeed,
-                onSelect = { speed ->
-                    playbackSpeed = speed
-                    prefs.edit().putString(PREFS_SPEED, speed.name).apply()
-                },
-            )
-
-            if (audioMode == AudioPlaybackMode.SteadyMusic &&
-                playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One
-            ) {
-                Text(
-                    text = steadyMusicHelper,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FlowframeColors.ChromeTextDim,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                )
+            if (pausedByLifecycle) {
+                Text(stringResource(R.string.paused_overlay), color = Color.White,
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.75f)).padding(12.dp))
             }
         }
-
-        val viewport: @Composable (Modifier) -> Unit = { modifier ->
-            GameViewportFrame(
-                screenWidth = GbaRuntimeBridge.SCREEN_WIDTH,
-                screenHeight = GbaRuntimeBridge.SCREEN_HEIGHT,
-                modifier = modifier
-                    .fillMaxWidth(),
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    GameViewportSurface(
-                        controller = viewportController,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    if (!hasPresentedFrame) {
-                        Text(
-                            text = loadingGraphicsText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = FlowframeColors.ChromeTextDim,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                    }
-
-                    // Frosted pause overlay
-                    if (pausedByLifecycle) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.7f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Pause,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.paused_overlay),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.8f)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val status: @Composable () -> Unit = {
-            if (BuildConfig.DEBUG && showDebugOverlay && debugOverlay.isNotEmpty()) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = debugOverlay,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FlowframeColors.ChromeTextDim,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            if (overlayText.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(FlowframeColors.PlayStageBlack)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = overlayText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = FlowframeColors.ChromeText,
-                    )
-                    if (BuildConfig.DEBUG && !running) {
-                        Row(modifier = Modifier.padding(top = 8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    ignoreAbnormalStop = true
-                                    overlayText = ""
-                                    running = true
-                                },
-                            ) {
-                                Text(stringResource(R.string.continue_anyway))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val touchControls: @Composable () -> Unit = {
-            key(keypad, pausedByLifecycle) {
+        if (touch.visible) {
+            key(keypad, acceptingInput) {
                 TouchGameControls(
-                    enabled = hasPresentedFrame && running && activeRoute && !pausedByLifecycle,
+                    profile = touch,
+                    enabled = acceptingInput,
                     onMaskChanged = keypad::setTouch,
-                    modifier = Modifier.background(FlowframeColors.PlayStageBlack),
+                    modifier = if (wide) Modifier.fillMaxSize()
+                        else Modifier.fillMaxWidth().height(deck).align(Alignment.BottomCenter),
                 )
             }
         }
-
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            if (maxWidth > maxHeight) {
-                val optionsHeight = maxHeight * 0.32f
-                Row(Modifier.fillMaxSize()) {
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        viewport(Modifier.weight(1f))
-                        Column(Modifier.heightIn(max = optionsHeight).verticalScroll(rememberScrollState())) {
-                            playbackOptions()
-                            status()
+        Row(
+            Modifier.align(Alignment.TopCenter)
+                .width(if (wide && touch.visible) minOf(288.dp, maxWidth * 0.57f) else maxWidth)
+                .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(24.dp)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = ::pause, enabled = !menuOpen) {
+                Icon(Icons.Default.Pause, "Pause game", tint = Color.White)
+            }
+            Text(
+                romTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
+            )
+            if (playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One) {
+                Text(playbackSpeed.label, color = FlowframeColors.SkyNeon, maxLines = 1)
+            }
+            Box(
+                Modifier.size(48.dp)
+                    .semantics { contentDescription = "Hold for double speed at 1×" }
+                    .pointerInput(acceptingInput) {
+                        if (!acceptingInput) return@pointerInput
+                        detectTapGestures(onPress = {
+                            boosting = true
+                            try { tryAwaitRelease() } finally { boosting = false }
+                        })
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.FastForward, null, tint = if (boosting) FlowframeColors.SkyNeon else Color.White)
+            }
+        }
+        Box(Modifier.align(Alignment.TopCenter).padding(top = 52.dp)) {
+            GuidedSoakIndicator(visible = !menuOpen)
+            if (overlayText.isNotBlank() && !menuOpen) {
+                Text(overlayText, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.85f)).padding(8.dp))
+            }
+        }
+        if (menuOpen) {
+            PlayMenu(
+                session = session,
+                ready = !loopActive && !reloading,
+                stopped = stopped,
+                status = overlayText,
+                debugInfo = debugOverlay,
+                speed = selectedSpeed,
+                onSpeed = {
+                    selectedSpeed = it
+                    prefs.edit().putString(PREFS_SPEED, it.name).apply()
+                },
+                audio = audioMode,
+                onAudio = {
+                    audioMode = it
+                    prefs.edit().putString("audio", it.name).apply()
+                },
+                integerScale = integerScale,
+                onIntegerScale = {
+                    integerScale = it
+                    display.edit().putBoolean("integer", it).apply()
+                },
+                lcdFilter = lcdFilter,
+                onLcdFilter = {
+                    lcdFilter = it
+                    display.edit().putBoolean("lcd", it).apply()
+                },
+                wide = wide,
+                touch = touch,
+                onTouch = { touch = it; profiles.save(wide, it) },
+                gamepad = gamepad,
+                onGamepad = { gamepad = it; profiles.save(it) },
+                onResume = { menuOpen = false },
+                onRestored = ::newTimeline,
+                onRestart = {
+                    if (!reloading) {
+                        reloading = true
+                        scope.launch {
+                            try {
+                                val status = withContext(emulation) { session.reloadLastRom() }
+                                if (status == GbaRuntimeBridge.RuntimeStatus.Ok) newTimeline()
+                                else overlayText = String.format(runtimeErrorTemplate, status.name)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                overlayText = error.message ?: "Restart failed"
+                            } finally {
+                                reloading = false
+                            }
                         }
                     }
-                    Box(Modifier.weight(1.1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        touchControls()
-                    }
-                }
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    playbackOptions()
-                    viewport(Modifier.weight(1f))
-                    status()
-                    touchControls()
-                }
-            }
+                },
+                onExit = onExit,
+            )
         }
     }
 }

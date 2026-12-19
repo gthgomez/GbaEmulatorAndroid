@@ -11,7 +11,10 @@ internal class ControllerInput : InputManager.InputDeviceListener {
     private val pads = mutableMapOf<Int, Pad>()
     private var target: GameplayKeypad? = null
 
-    fun attach(keypad: GameplayKeypad) {
+    private var profile = ControllerProfile()
+
+    fun attach(keypad: GameplayKeypad, bindings: ControllerProfile = ControllerProfile()) {
+        profile = bindings
         target?.setAccepting(false)
         pads.clear()
         target = keypad
@@ -30,22 +33,18 @@ internal class ControllerInput : InputManager.InputDeviceListener {
         if (!event.isFromSource(InputDevice.SOURCE_GAMEPAD) &&
             !event.isFromSource(InputDevice.SOURCE_DPAD) &&
             !event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false
-        val bit = when (event.keyCode) {
-            KeyEvent.KEYCODE_BUTTON_A -> KeypadButtons.A
-            KeyEvent.KEYCODE_BUTTON_B -> KeypadButtons.B
-            KeyEvent.KEYCODE_BUTTON_START -> KeypadButtons.START
-            KeyEvent.KEYCODE_BUTTON_SELECT -> KeypadButtons.SELECT
-            KeyEvent.KEYCODE_BUTTON_L1 -> KeypadButtons.L
-            KeyEvent.KEYCODE_BUTTON_R1 -> KeypadButtons.R
-            KeyEvent.KEYCODE_DPAD_UP -> KeypadButtons.UP
-            KeyEvent.KEYCODE_DPAD_DOWN -> KeypadButtons.DOWN
-            KeyEvent.KEYCODE_DPAD_LEFT -> KeypadButtons.LEFT
-            KeyEvent.KEYCODE_DPAD_RIGHT -> KeypadButtons.RIGHT
-            else -> return false
-        }
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
-        val pad = pads.getOrPut(event.deviceId) { Pad() }
-        pad.keys = if (event.action == KeyEvent.ACTION_DOWN) pad.keys or bit else pad.keys and bit.inv()
+        return keyChange(event.deviceId, event.keyCode, event.action == KeyEvent.ACTION_DOWN, event.repeatCount)
+    }
+
+    internal fun keyChange(deviceId: Int, code: Int, pressed: Boolean, repeatCount: Int = 0): Boolean {
+        if (target == null) return false
+        val bit = profile.bit(code)
+        if (bit == 0) return false
+        // Repeated down events from a held key must not synthesize a new press after focus loss.
+        if (pressed && repeatCount > 0) return true
+        val pad = pads.getOrPut(deviceId) { Pad() }
+        pad.keys = if (pressed) pad.keys or bit else pad.keys and bit.inv()
         updateMask()
         return true
     }
@@ -54,18 +53,12 @@ internal class ControllerInput : InputManager.InputDeviceListener {
         if (target == null) return false
         if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
         val pad = pads.getOrPut(event.deviceId) { Pad() }
-        pad.axes = axis(event.getAxisValue(MotionEvent.AXIS_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
-            axis(event.getAxisValue(MotionEvent.AXIS_HAT_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
-            axis(event.getAxisValue(MotionEvent.AXIS_Y), KeypadButtons.UP, KeypadButtons.DOWN) or
-            axis(event.getAxisValue(MotionEvent.AXIS_HAT_Y), KeypadButtons.UP, KeypadButtons.DOWN)
+        pad.axes = profile.axis(event.getAxisValue(MotionEvent.AXIS_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
+            profile.axis(event.getAxisValue(MotionEvent.AXIS_HAT_X), KeypadButtons.LEFT, KeypadButtons.RIGHT) or
+            profile.axis(event.getAxisValue(MotionEvent.AXIS_Y), KeypadButtons.UP, KeypadButtons.DOWN) or
+            profile.axis(event.getAxisValue(MotionEvent.AXIS_HAT_Y), KeypadButtons.UP, KeypadButtons.DOWN)
         updateMask()
         return true
-    }
-
-    private fun axis(value: Float, negative: Int, positive: Int) = when {
-        value < -0.5f -> negative
-        value > 0.5f -> positive
-        else -> 0
     }
 
     private fun updateMask() {
