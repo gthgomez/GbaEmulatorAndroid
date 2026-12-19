@@ -145,6 +145,7 @@ final class GbaRuntimeBridge {
                 long elapsed = cycles - (i + 1L) * 280896L;
                 require(elapsed >= 0 && elapsed < 32, "cumulative cycle drift");
                 samples += n / 2;
+                if (seed) require(samples == 3 + cycles / 512, "seeded PCM clock drift");
                 hash = hash * 31 + Arrays.hashCode(pixels);
                 for (int j = 0; j < n; j++) {
                     if (j % 2 == 0) require(audio[j] == 0, "left channel leaked");
