@@ -30,6 +30,13 @@ internal data class TouchTarget(
     fun contains(px: Float, py: Float) = px >= x && py >= y && px < x + width && py < y + height
 }
 
+/**
+ * Five 48 dp rows fit in 240 dp. Keep a 120 dp viewport below the 48 dp
+ * header or use the overlay, including in a short portrait split window.
+ */
+internal fun deckHeight(width: Float, height: Float, visible: Boolean): Float =
+    if (!visible || width > height || height < 408f) 0f else (height * 0.48f).coerceIn(240f, 360f)
+
 /** Shared drawing and hit geometry in dp. Fit both thumb clusters even at maximum size. */
 internal class ControlLayout(width: Float, height: Float, profile: TouchProfile) {
     private val row = minOf(48f * profile.size, height / 5f)

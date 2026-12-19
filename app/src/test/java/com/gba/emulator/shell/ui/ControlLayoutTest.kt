@@ -6,6 +6,22 @@ import org.junit.Test
 
 class ControlLayoutTest {
     @Test
+    fun smallPortraitDeckPreservesViewportAndDefaultTargetSizes() {
+        for ((width, height) in listOf(300f to 408f, 320f to 480f, 360f to 620f, 412f to 860f)) {
+            val deck = deckHeight(width, height, true)
+            assertTrue(height - deck - 48 >= 120f)
+            assertTrue(ControlLayout(width, deck, TouchProfile.defaults(false)).targets.all {
+                it.width >= 48f && it.height >= 48f
+            })
+        }
+        assertEquals(360f, deckHeight(412f, 860f, true), 0f)
+        assertEquals(620f * 0.48f, deckHeight(360f, 620f, true), 0f)
+        assertEquals(0f, deckHeight(280f, 360f, true), 0f)
+        assertEquals(0f, deckHeight(720f, 420f, true), 0f)
+        assertEquals(0f, deckHeight(412f, 860f, false), 0f)
+    }
+
+    @Test
     fun everyKeyRemainsReachableAcrossOrientationSizeAndInsetExtremes() {
         for ((width, height) in listOf(220 to 128, 320 to 250, 380 to 360, 880 to 360, 1024 to 600, 1200 to 800)) {
             for (size in listOf(0.9f, 1f, 1.4f)) for (inset in listOf(0f, 0.5f, 1f)) for (vertical in listOf(0f, 1f)) {

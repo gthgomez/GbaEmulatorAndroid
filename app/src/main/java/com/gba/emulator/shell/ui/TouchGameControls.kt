@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -26,6 +27,7 @@ internal fun TouchGameControls(
     onMaskChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    preview: Boolean = false,
 ) {
     val view = LocalView.current
     val publish by rememberUpdatedState(onMaskChanged)
@@ -45,17 +47,19 @@ internal fun TouchGameControls(
         val layout = remember(maxWidth, maxHeight, profile) {
             ControlLayout(maxWidth.value, maxHeight.value, profile)
         }
-        Box(Modifier.fillMaxSize().pointerInput(enabled, layout) {
+        Box(Modifier.fillMaxSize().pointerInput(enabled, layout, preview) {
             if (!enabled) return@pointerInput
+            // Preview gestures must not trap vertical scrolling in the settings dialog.
+            val pass = if (preview) PointerEventPass.Final else PointerEventPass.Main
             try {
                 awaitPointerEventScope {
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(pass)
                         var mask = 0
                         for (pointer in event.changes) {
-                            if (!pointer.pressed) continue
+                            if (!pointer.pressed || (preview && pointer.isConsumed)) continue
                             mask = mask or layout.maskAt(pointer.position.x / density, pointer.position.y / density)
-                            pointer.consume()
+                            if (!preview) pointer.consume()
                         }
                         if (mask != pressed) change(mask)
                     }

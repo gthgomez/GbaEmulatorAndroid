@@ -277,7 +277,7 @@ internal fun GameScreen(
     ) {
         val wide = maxWidth > maxHeight
         var touch by remember(wide) { mutableStateOf(profiles.profile(wide)) }
-        val deck = if (wide || !touch.visible) 0.dp else minOf(360.dp, maxHeight * 0.48f)
+        val deck = deckHeight(maxWidth.value, maxHeight.value, touch.visible).dp
         // Keep the SurfaceView mounted while the menu is open. On short screens the
         // controls overlay letterboxing instead of reducing the game to half the width.
         Box(
@@ -299,7 +299,7 @@ internal fun GameScreen(
                     profile = touch,
                     enabled = acceptingInput,
                     onMaskChanged = keypad::setTouch,
-                    modifier = if (wide) Modifier.fillMaxSize()
+                    modifier = if (deck == 0.dp) Modifier.fillMaxSize()
                         else Modifier.fillMaxWidth().height(deck).align(Alignment.BottomCenter),
                 )
             }
@@ -308,7 +308,7 @@ internal fun GameScreen(
             Modifier.align(if (touch.visible) Alignment.TopCenter else Alignment.TopStart)
                 .width(when {
                     !touch.visible -> 48.dp
-                    wide -> minOf(288.dp, maxWidth * 0.57f)
+                    deck == 0.dp -> minOf(288.dp, maxWidth * 0.57f)
                     else -> maxWidth
                 })
                 .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(24.dp)),
@@ -318,12 +318,15 @@ internal fun GameScreen(
                 Icon(Icons.Default.Pause, "Pause game", tint = Color.White)
             }
             if (touch.visible) {
-                Text(
-                    romTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
-                )
-                if (playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One) {
-                    Text(playbackSpeed.label, color = FlowframeColors.SkyNeon, maxLines = 1)
+                // Reserve both 48 dp buttons before measuring large title and speed text.
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        romTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
+                    )
+                    if (playbackSpeed != PlaybackSpeedController.PlaybackSpeed.One) {
+                        Text(playbackSpeed.label, color = FlowframeColors.SkyNeon, maxLines = 1)
+                    }
                 }
                 Box(
                     Modifier.size(48.dp)

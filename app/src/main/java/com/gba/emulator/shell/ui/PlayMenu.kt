@@ -11,9 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -60,32 +62,37 @@ internal fun PlayMenu(
                 modifier = Modifier.safeDrawingPadding().padding(8.dp).widthIn(max = 540.dp).fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
             ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            when (page) {
-                                Page.Pause -> if (stopped) "Stopped" else "Paused"
-                                Page.Touch -> if (wide) "Landscape" else "Portrait"
-                                Page.Gamepad -> "Controller"
-                                Page.Restart -> "Restart game?"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (page == Page.Pause) {
-                            IconButton(onClick = { page = Page.Restart }, enabled = ready) {
-                                Icon(Icons.Default.Refresh, stringResource(R.string.restart_game))
+                BoxWithConstraints(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    val stackTitle = maxWidth < 260.dp || LocalDensity.current.fontScale >= 1.4f
+                    val scrollHeader = stackTitle || maxHeight < 240.dp
+                    val previewHeight = minOf(272.dp, maxHeight * 0.5f)
+                    val heading = when (page) {
+                        Page.Pause -> if (stopped) "Stopped" else "Paused"
+                        Page.Touch -> if (wide) "Landscape" else "Portrait"
+                        Page.Gamepad -> "Controller"
+                        Page.Restart -> "Restart game?"
+                    }
+                    // A fixed, wrapped heading must never displace the scrolling body.
+                    val scroll = key(page) { rememberScrollState() }
+                    Column(if (scrollHeader) Modifier.verticalScroll(scroll) else Modifier) {
+                        if (stackTitle) Text(heading, style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            if (stackTitle) Spacer(Modifier.weight(1f))
+                            else Text(heading, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            if (page == Page.Pause) {
+                                IconButton(onClick = { page = Page.Restart }, enabled = ready) {
+                                    Icon(Icons.Default.Refresh, stringResource(R.string.restart_game))
+                                }
+                            }
+                            Button(onClick = ::back, enabled = ready) {
+                                Text(if (page == Page.Pause) {
+                                    if (stopped) "Close" else "Resume"
+                                } else "Back")
                             }
                         }
-                        Button(onClick = ::back, enabled = ready) {
-                            Text(if (page == Page.Pause) {
-                                if (stopped) "Close" else "Resume"
-                            } else "Back")
-                        }
-                    }
-                    key(page) {
                         Column(
-                            Modifier.verticalScroll(rememberScrollState()).fillMaxWidth().padding(vertical = 8.dp),
+                            (if (scrollHeader) Modifier else Modifier.verticalScroll(scroll))
+                                .fillMaxWidth().padding(vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             when (page) {
@@ -120,7 +127,7 @@ internal fun PlayMenu(
                                     }
                                     if (debugInfo.isNotEmpty()) Text(debugInfo, style = MaterialTheme.typography.bodySmall)
                                 }
-                                Page.Touch -> TouchSettings(wide, touch, onTouch)
+                                Page.Touch -> TouchSettings(wide, touch, previewHeight, onTouch)
                                 Page.Gamepad -> PadSettings(gamepad, onGamepad)
                                 Page.Restart -> {
                                     Text("Return to the game’s startup screen? Any unsaved progress will be lost.")
@@ -150,10 +157,13 @@ private fun Adjustment(label: String, value: Float, range: ClosedFloatingPointRa
 }
 
 @Composable
-private fun TouchSettings(wide: Boolean, touch: TouchProfile, change: (TouchProfile) -> Unit) {
+private fun TouchSettings(wide: Boolean, touch: TouchProfile, previewHeight: Dp, change: (TouchProfile) -> Unit) {
     Toggle("Show touch controls", touch.visible) { change(touch.copy(visible = it)) }
     Text("Try the layout here. Preview taps do not reach your game.")
-    TouchGameControls(touch, {}, Modifier.fillMaxWidth().height(272.dp).background(FlowframeColors.PlayStageBlack))
+    TouchGameControls(
+        touch, {}, Modifier.fillMaxWidth().height(previewHeight).background(FlowframeColors.PlayStageBlack),
+        preview = true,
+    )
     Text("Haptic feedback")
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (mode in Feedback.entries) {
