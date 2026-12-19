@@ -82,18 +82,54 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
         val canRewind: Boolean, val enabled: Boolean, val count: Int, val warning: String?,
     )
 
+    // No native probing at boot. On opening the snapshots menu, verify
+    // recoverable slots once per content digest. Never cache worker errors.
+    private val checkedSlots = mutableMapOf<StateSlot, Pair<String, SnapshotRejected?>>()
+
+    private fun inspectPrimary(rom: RomLoader.LoadedRom, slot: StateSlot, data: ByteArray, digest: String) {
+        val cached = checkedSlots[slot]
+        if (cached?.first == digest) {
+            cached.second?.let { throw it }
+            return
+        }
+        val rejected = try {
+            verifyManualSnapshot(rom, slot, data)
+            null
+        } catch (error: SnapshotRejected) {
+            error
+        }
+        checkedSlots[slot] = digest to rejected
+        if (rejected != null) throw rejected
+    }
+
+    private fun primaryRejection(slot: StateSlot, data: ByteArray): SnapshotRejected {
+        val checked = checkedSlots[slot]
+        return checked?.takeIf { it.first == SaveRepository.sha256Hex(data) }?.second
+            ?: throw IOException("Primary snapshot has no confirmed failure. Reopen snapshots.")
+    }
+
     internal fun timeline(sha: String): Timeline = synchronized(lock) {
         val rom = current(sha)
         check(supportsStates()) { "Use in-game saves for this cartridge on this engine." }
         val previews = StateSlot.entries.filterNot { it == StateSlot.Transfer }.associateWith { slot ->
             runCatching {
-                slots.read(sha, engine, slot)?.let {
-                    StateArchive.preview(it, slot, sha, engine, persistedSave)
+                slots.read(sha, engine, slot)?.let { data ->
+                    val preview = StateArchive.preview(data, slot, sha, engine, persistedSave)
+                    if (slot.manual && slots.hasPrevious(sha, engine, slot)) {
+                        inspectPrimary(rom, slot, data, preview.generation)
+                    }
+                    preview
                 }
             }
         }
         val recovery = previews.filter { (slot, primary) -> slot.manual && primary.getOrNull() == null }
-            .keys.associateWith { slot -> runCatching { slots.recovery(sha, engine, slot) } }
+            .keys.associateWith { slot ->
+                runCatching {
+                    slots.recovery(sha, engine, slot) { data ->
+                        throw primaryRejection(slot, data)
+                    }
+                }
+            }
         Timeline(previews, recovery, rom.sizeBytes <= MAX_REWIND_ROM, rewind.enabled, rewind.count, rewind.warning)
     }
 
@@ -112,12 +148,20 @@ class EmulatorSession internal constructor(private val cartridgeSaves: Cartridge
     }
 
     private fun verifyManualSnapshot(rom: RomLoader.LoadedRom, slot: StateSlot, data: ByteArray) {
-        val state = StateArchive.decode(data, slot, rom.sha256, engine, rom.bytes, null)
+        val state = try {
+            StateArchive.decode(data, slot, rom.sha256, engine, rom.bytes, null)
+        } catch (failure: IOException) {
+            throw SnapshotRejected(failure.message ?: "Invalid snapshot")
+        }
         GbaRuntimeBridge.withHandle { scratch ->
-            check(GbaRuntimeBridge.loadRom(scratch, rom.bytes) == GbaRuntimeBridge.RuntimeStatus.Ok)
-            val status = GbaRuntimeBridge.loadSaveState(scratch, state)
-            if (status != GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
-                throw IOException("Snapshot rejected: $status. No changes made.")
+            if (GbaRuntimeBridge.loadRom(scratch, rom.bytes) != GbaRuntimeBridge.RuntimeStatus.Ok) {
+                throw IOException("Could not start snapshot verification. Try again.")
+            }
+            when (val status = GbaRuntimeBridge.loadSaveState(scratch, state)) {
+                GbaRuntimeBridge.SaveStateDecodeStatus.Ok -> Unit
+                GbaRuntimeBridge.SaveStateDecodeStatus.WorkerFailed ->
+                    throw IOException("Snapshot verification interrupted. Try again.")
+                else -> throw SnapshotRejected("Snapshot rejected: $status. No changes made.")
             }
         }
     }

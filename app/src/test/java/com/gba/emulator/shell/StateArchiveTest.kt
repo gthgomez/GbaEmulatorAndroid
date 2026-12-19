@@ -139,6 +139,66 @@ class StateArchiveTest {
         assertArrayEquals(oversized, checkNotNull(target.parentFile).listFiles()!!.single { it.name.contains(".damaged-") }.readBytes())
     }
 
+    @Test fun interruptedDamageCopyAndFailedRepairLeaveOneVerifiedCopyOnRetry() {
+        val original = manual(1)
+        val damaged = byteArrayOf(1, 2, 3)
+        val base = SlotStore(temporary.root)
+        base.write(sha, engine, StateSlot.One, original, null)
+        base.write(sha, engine, StateSlot.One, manual(2), SaveRepository.sha256Hex(original))
+        val dir = temporary.root.resolve("snapshots/$sha/$engine")
+        val target = dir.resolve("One")
+        target.writeBytes(damaged)
+        val proposed = base.recovery(sha, engine, StateSlot.One)!!
+        val copyFailure = SlotStore(temporary.root, copyDamage = { _, output ->
+            output.write(1)
+            throw IOException("ENOSPC")
+        })
+        assertThrows(IOException::class.java) { copyFailure.recover(sha, engine, proposed) {} }
+        val truncated = SlotStore(temporary.root, copyDamage = { _, output -> output.write(1) })
+        assertThrows(IOException::class.java) { truncated.recover(sha, engine, proposed) {} }
+        assertEquals(setOf("One", "One.previous"), dir.list()!!.toSet())
+        var copies = 0
+        val replaceFailure = SlotStore(temporary.root, copyDamage = { file, output ->
+            copies++
+            output.write(Files.readAllBytes(file))
+        }, replaceRecovered = { _, _ -> throw IOException("ENOSPC") })
+        repeat(3) { assertThrows(IOException::class.java) { replaceFailure.recover(sha, engine, proposed) {} } }
+        assertEquals(1, copies)
+        val retained = dir.resolve("One.damaged-${SaveRepository.sha256Hex(damaged)}.copy")
+        assertArrayEquals(damaged, retained.readBytes())
+        assertArrayEquals(damaged, target.readBytes())
+        assertArrayEquals(original, dir.resolve("One.previous").readBytes())
+        retained.writeBytes(byteArrayOf(7))
+        base.recover(sha, engine, proposed) {}
+        assertArrayEquals(damaged, retained.readBytes())
+        assertArrayEquals(original, target.readBytes())
+        assertEquals(3, dir.list()!!.size)
+    }
+
+    @Test fun nativeRejectionIsDifferentFromInconclusiveVerification() {
+        val store = SlotStore(temporary.root)
+        val first = manual(1)
+        val second = manual(2)
+        store.write(sha, engine, StateSlot.One, first, null)
+        store.write(sha, engine, StateSlot.One, second, SaveRepository.sha256Hex(first))
+        assertThrows(IOException::class.java) {
+            store.recovery(sha, engine, StateSlot.One) { throw IOException("Worker unavailable") }
+        }
+        val recovery = store.recovery(sha, engine, StateSlot.One) { throw SnapshotRejected("Invalid hash") }!!
+        assertThrows(IOException::class.java) {
+            store.recover(sha, engine, recovery) { throw IOException("Worker unavailable") }
+        }
+        assertThrows(IOException::class.java) {
+            store.recover(sha, engine, recovery) { /* now valid */ }
+        }
+        assertArrayEquals(second, store.read(sha, engine, StateSlot.One))
+        store.recover(sha, engine, recovery) {
+            if (it.contentEquals(second)) throw SnapshotRejected("Invalid hash")
+            assertArrayEquals(first, it)
+        }
+        assertArrayEquals(first, store.read(sha, engine, StateSlot.One))
+    }
+
     @Test fun rewindBranchKeepsOlderPointsAndRejectsSlowCapture() {
         val history = RewindHistory()
         history.configure(true)

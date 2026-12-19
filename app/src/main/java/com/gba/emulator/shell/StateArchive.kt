@@ -8,6 +8,7 @@ import java.nio.ByteOrder
 import java.nio.file.Path
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 internal enum class StateSlot(val label: String) {
@@ -129,7 +130,16 @@ internal object StateArchive {
 
 internal data class SlotRecovery(val preview: StatePreview, val damagedGeneration: String?)
 
-internal class SlotStore(filesDir: File) {
+/** Only deterministic decode failures qualify a native snapshot for replacement. */
+internal class SnapshotRejected(message: String) : IOException(message)
+
+internal class SlotStore(
+    filesDir: File,
+    private val copyDamage: (Path, FileOutputStream) -> Unit = { source, out ->
+        Files.newInputStream(source).use { it.copyTo(out) }
+    },
+    private val replaceRecovered: (Path, ByteArray) -> Unit = { target, bytes -> writeAtomic(target, bytes) },
+) {
     private val root = filesDir.toPath().resolve("snapshots")
 
     private fun path(sha: String, engine: String, slot: StateSlot): Path {
@@ -139,6 +149,9 @@ internal class SlotStore(filesDir: File) {
     }
 
     private fun previousPath(target: Path) = target.resolveSibling("${target.fileName}.previous")
+
+    fun hasPrevious(sha: String, engine: String, slot: StateSlot): Boolean =
+        Files.isRegularFile(previousPath(path(sha, engine, slot)))
 
     private fun readFile(file: Path): ByteArray? = try {
         Files.newInputStream(file).use { it.readSaveBytes(StateArchive.MAX_BYTES) }
@@ -165,7 +178,9 @@ internal class SlotStore(filesDir: File) {
 
     // Return null only for a missing primary. A readable, valid primary
     // cannot be replaced by this recovery path, even with a stale UI.
-    private fun damagedGeneration(file: Path, sha: String, engine: String, slot: StateSlot): String? {
+    private fun damagedGeneration(
+        file: Path, sha: String, engine: String, slot: StateSlot, verifyPrimary: (ByteArray) -> Unit,
+    ): String? {
         val size = try {
             Files.size(file)
         } catch (_: NoSuchFileException) {
@@ -178,15 +193,38 @@ internal class SlotStore(filesDir: File) {
         } catch (_: IOException) {
             return SaveRepository.sha256Hex(current)
         }
+        try {
+            verifyPrimary(current)
+        } catch (_: SnapshotRejected) {
+            return SaveRepository.sha256Hex(current)
+        }
         throw IOException("This slot already has a valid snapshot. Reopen snapshots.")
     }
 
-    fun recovery(sha: String, engine: String, slot: StateSlot): SlotRecovery? = synchronized(lock) {
+    fun recovery(
+        sha: String, engine: String, slot: StateSlot, verifyPrimary: (ByteArray) -> Unit = {},
+    ): SlotRecovery? = synchronized(lock) {
         require(slot.manual)
         val target = path(sha, engine, slot)
         val data = readFile(previousPath(target)) ?: return@synchronized null
         val preview = StateArchive.preview(data, slot, sha, engine, null)
-        SlotRecovery(preview, damagedGeneration(target, sha, engine, slot))
+        SlotRecovery(preview, damagedGeneration(target, sha, engine, slot, verifyPrimary))
+    }
+
+    private fun retainDamaged(target: Path, generation: String) {
+        val retained = target.resolveSibling("${target.fileName}.damaged-$generation.copy")
+        if (Files.exists(retained) && fingerprint(retained) == generation) return
+        val temporary = Files.createTempFile(target.parent, ".damage-", ".pending")
+        try {
+            FileOutputStream(temporary.toFile()).use { out ->
+                copyDamage(target, out)
+                out.fd.sync()
+            }
+            if (fingerprint(temporary) != generation) throw IOException("Damaged snapshot backup failed verification.")
+            Files.move(temporary, retained, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
     }
 
     /** Repairs the slot on disk. Loading it remains a separate decision. */
@@ -201,21 +239,19 @@ internal class SlotStore(filesDir: File) {
         if (preview.generation != selection.preview.generation) {
             throw IOException("The previous snapshot changed. Reopen snapshots.")
         }
-        val damaged = damagedGeneration(target, sha, engine, slot)
+        val damaged = damagedGeneration(target, sha, engine, slot) { current ->
+            if (SaveRepository.sha256Hex(current) != selection.damagedGeneration) {
+                throw IOException("The damaged slot changed. Reopen snapshots.")
+            }
+            verifyNative(current)
+        }
         if (damaged != selection.damagedGeneration) {
             throw IOException("The damaged slot changed. Reopen snapshots.")
         }
         verifyNative(data)
-        if (damaged != null) {
-            val retained = Files.createTempFile(target.parent, "${slot.name}.damaged-", ".copy")
-            FileOutputStream(retained.toFile()).use { output ->
-                Files.newInputStream(target).use { it.copyTo(output) }
-                output.fd.sync()
-            }
-            if (fingerprint(retained) != damaged) throw IOException("Damaged snapshot backup failed verification.")
-        }
+        if (damaged != null) retainDamaged(target, damaged)
         // Never rotate damaged bytes into the known-good previous generation.
-        writeAtomic(target, data)
+        replaceRecovered(target, data)
         if (fingerprint(target) != preview.generation) throw IOException("Snapshot repair failed verification.")
     }
 

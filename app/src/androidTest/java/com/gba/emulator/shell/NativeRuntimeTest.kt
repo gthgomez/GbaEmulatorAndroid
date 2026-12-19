@@ -128,6 +128,17 @@ class NativeRuntimeTest {
             reopened.recoverSlot(first.sha256, selected)
             assertArrayEquals(valid, slot.readBytes())
             assertArrayEquals(valid, previous.readBytes())
+            // A valid outer checksum can wrap an invalid machine hash.
+            val nativeDamage = StateArchive.encode(StateSlot.One, first.sha256, first.bytes, engine, badHash)
+            slot.writeBytes(nativeDamage)
+            val timeline = reopened.timeline(first.sha256)
+            assertTrue(timeline.previews.getValue(StateSlot.One).exceptionOrNull() is SnapshotRejected)
+            val repair = timeline.recovery.getValue(StateSlot.One).getOrThrow()!!
+            assertEquals(SaveRepository.sha256Hex(nativeDamage), repair.damagedGeneration)
+            reopened.recoverSlot(first.sha256, repair)
+            assertArrayEquals(valid, slot.readBytes())
+            assertArrayEquals(valid, previous.readBytes())
+            assertArrayEquals(nativeDamage, slot.resolveSibling("One.damaged-${repair.damagedGeneration}.copy").readBytes())
             assertArrayEquals(advanced, reopened.encodeSaveState()!!.bytes)
             assertArrayEquals(encoded, reopened.exportCartridgeSaveFile()!!.bytes)
             reopened.notifyEmulationPaused().getOrThrow()
