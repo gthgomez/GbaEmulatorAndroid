@@ -60,18 +60,13 @@ class GameViewportSurfaceController {
         it.meter.skip()
         free.add(it.pixels)
     })
-    private val presentedGeneration = MutableStateFlow<Int?>(null)
-    val lastPresentedGeneration = presentedGeneration.asStateFlow()
+    private val gate = PresentationGate<SurfaceHolder>()
+    val lastPresentedGeneration = gate.presented
 
-    @Volatile private var activeGeneration = 0
-
-    fun invalidate(generation: Int) {
-        activeGeneration = generation
-        presentedGeneration.value = null
-    }
+    fun invalidate(generation: Int) = gate.invalidate(generation)
 
     internal fun submit(generation: Int, pixels: ShortArray, meter: PresentationMeter, input: Long?) {
-        if (generation != activeGeneration) return meter.skip()
+        if (generation != gate.generation) return meter.skip()
         val target = free.poll() ?: return meter.skip()
         pixels.copyInto(target)
         if (frames.trySend(Frame(generation, target, meter, input)).isFailure) {
@@ -83,21 +78,21 @@ class GameViewportSurfaceController {
     suspend fun presentFrames() {
         for (frame in frames) {
             try {
-                if (frame.generation != activeGeneration) {
+                if (frame.generation != gate.generation) {
                     frame.meter.skip()
                     continue
                 }
+                val binding = gate.binding
                 val result = try {
-                    presentOnSurface(prepareBitmap(frame.pixels), frame.generation)
+                    if (binding == null) PresentResult.NoHolder
+                    else presentOnSurface(prepareBitmap(frame.pixels), frame.generation, binding)
                 } catch (_: IllegalStateException) {
                     PresentResult.LockFailed
                 } catch (_: IllegalArgumentException) {
                     PresentResult.LockFailed
                 }
                 frame.meter.record(result, System.nanoTime(), frame.input, lastLockCanvasNanos, lastPresentNanos)
-                if (result == PresentResult.Posted && activeGeneration == frame.generation) {
-                    presentedGeneration.value = frame.generation
-                }
+                if (result == PresentResult.Posted && binding != null) gate.post(binding, frame.generation)
             } finally {
                 free.add(frame.pixels)
             }
@@ -118,9 +113,6 @@ class GameViewportSurfaceController {
     private val scanlines = FloatArray(GbaRuntimeBridge.SCREEN_HEIGHT * 4)
     private val srcRect = Rect(0, 0, GbaRuntimeBridge.SCREEN_WIDTH, GbaRuntimeBridge.SCREEN_HEIGHT)
     private val dstRect = Rect()
-
-    @Volatile
-    private var surfaceHolder: SurfaceHolder? = null
 
     /**
      * Wall time of the most recent [presentOnSurface] call in nanoseconds (lock + draw + post).
@@ -143,17 +135,15 @@ class GameViewportSurfaceController {
         surfaceView.holder.addCallback(
             object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
-                    surfaceHolder = holder
+                    gate.bind(holder)
                 }
 
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                    surfaceHolder = holder
+                    gate.bind(holder)
                 }
 
                 override fun surfaceDestroyed(holder: SurfaceHolder) {
-                    if (surfaceHolder === holder) {
-                        surfaceHolder = null
-                    }
+                    gate.unbind(holder)
                 }
             },
         )
@@ -176,11 +166,16 @@ class GameViewportSurfaceController {
      * is available, and a slow lock blocks this (non-main) thread. Returns
      * [PresentResult.Posted] only when [SurfaceHolder.unlockCanvasAndPost] actually ran.
      */
-    private fun presentOnSurface(frameBitmap: Bitmap, generation: Int): PresentResult {
+    private fun presentOnSurface(
+        frameBitmap: Bitmap,
+        generation: Int,
+        binding: PresentationGate.Binding<SurfaceHolder>,
+    ): PresentResult {
         lastPresentNanos = 0L
         lastLockCanvasNanos = 0L
         val presentStartNanos = System.nanoTime()
-        val holder = surfaceHolder ?: return PresentResult.NoHolder
+        if (binding !== gate.binding) return PresentResult.InvalidSurface
+        val holder = binding.holder
         val surface = holder.surface ?: return PresentResult.NoHolder
         if (!surface.isValid) {
             return PresentResult.InvalidSurface
@@ -192,7 +187,7 @@ class GameViewportSurfaceController {
         }
         lastLockCanvasNanos = System.nanoTime() - lockStartNanos
         try {
-            if (holder !== surfaceHolder || generation != activeGeneration) {
+            if (binding !== gate.binding || generation != gate.generation) {
                 return PresentResult.InvalidSurface
             }
             val viewWidth = holder.surfaceFrame.width()
@@ -254,4 +249,38 @@ internal fun viewportScale(width: Int, height: Int, integer: Boolean): Float {
         height.toFloat() / GbaRuntimeBridge.SCREEN_HEIGHT,
     )
     return if (integer && fit >= 1f) fit.toInt().toFloat() else fit
+}
+
+/** Android may reuse the very same holder after destruction. Each binding is a distinct lifetime.
+ * Only readiness publication takes this monitor. Canvas operations never hold it.
+ */
+internal class PresentationGate<T : Any> {
+    class Binding<T>(val holder: T)
+
+    private val ready = MutableStateFlow<Int?>(null)
+    val presented = ready.asStateFlow()
+    @Volatile var binding: Binding<T>? = null
+        private set
+    @Volatile var generation = 0
+        private set
+
+    @Synchronized fun invalidate(next: Int) {
+        generation = next
+        ready.value = null
+    }
+
+    @Synchronized fun bind(holder: T) {
+        binding = Binding(holder)
+        ready.value = null
+    }
+
+    @Synchronized fun unbind(holder: T) {
+        if (binding?.holder !== holder) return
+        binding = null
+        ready.value = null
+    }
+
+    @Synchronized fun post(target: Binding<T>, frameGeneration: Int) {
+        if (target === binding && generation == frameGeneration) ready.value = frameGeneration
+    }
 }

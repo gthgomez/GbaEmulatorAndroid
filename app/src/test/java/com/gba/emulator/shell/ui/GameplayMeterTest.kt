@@ -64,4 +64,27 @@ class GameplayMeterTest {
         assertEquals(950f / 240f, viewportScale(950, 710, false), 0f)
         assertEquals(0.5f, viewportScale(240, 80, true), 0f)
     }
+
+    @Test fun delayedPostsCannotReenableInputAfterSurfaceRecreationOrGameReset() {
+        val gate = PresentationGate<Any>()
+        val holder = Any()
+        gate.bind(holder)
+        val old = checkNotNull(gate.binding)
+        gate.post(old, 0)
+        assertEquals(0, gate.presented.value!!)
+        gate.unbind(holder)
+        assertNull(gate.presented.value)
+        gate.bind(holder)
+        gate.post(old, 0)
+        assertNull(gate.presented.value)
+        val current = checkNotNull(gate.binding)
+        gate.post(current, 0)
+        assertEquals(0, gate.presented.value!!)
+        gate.invalidate(1)
+        gate.post(current, 0)
+        assertNull(gate.presented.value)
+        gate.post(current, 1)
+        gate.unbind(Any())
+        assertEquals(1, gate.presented.value!!)
+    }
 }
