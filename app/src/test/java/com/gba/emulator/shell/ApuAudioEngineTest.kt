@@ -1,5 +1,7 @@
 package com.gba.emulator.shell
 
+import android.media.AudioManager
+import com.gba.emulator.shell.ui.AudioFocusLease
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -231,5 +233,65 @@ class ApuAudioEngineTest {
         assertEquals(4L, engine.totals().underruns)
         engine.beginMeasurement()
         assertEquals(0L, engine.totals().underruns)
+    }
+
+    @Test
+    fun disconnectIsHandledAtNextWallSlotAndOnlyFailedOpensBackOff() {
+        val driver = FakeDriver()
+        val audio = ApuAudioEngine(driver)
+        val output = GameplayAudioOutput(audio)
+        val slot = EmulationFramePacer.GBA_FRAME_NS
+        assertTrue(output.update(true, 0))
+        driver.failed = true
+        assertTrue(output.update(true, slot))
+        assertEquals(2, driver.startCalls.get())
+        assertEquals(1, driver.stopCalls.get())
+        audio.enqueueBatch(shortArrayOf(1, -1))
+        assertEquals(0L, audio.framesWithoutStream)
+        driver.failed = true
+        driver.canStart = false
+        assertFalse(output.update(true, 2 * slot))
+        driver.canStart = true
+        repeat(59) { assertTrue(output.update(true, (it + 3) * slot)) }
+        assertEquals(3, driver.startCalls.get())
+        assertTrue(output.update(true, 2 * slot + 1_000_000_000L))
+        assertEquals(4, driver.startCalls.get())
+        assertEquals(2, driver.stopCalls.get())
+        driver.failed = true
+        driver.canStart = false
+        assertFalse(output.update(true, 63 * slot))
+        output.update(false, 64 * slot)
+        driver.canStart = true
+        assertTrue(output.update(true, 65 * slot))
+        assertEquals(6, driver.startCalls.get())
+        audio.stop()
+    }
+
+    @Test
+    fun delayedFocusTransientLossAndStaleCallbacksNeverDuplicateAudio() {
+        val driver = FakeDriver()
+        val output = GameplayAudioOutput(ApuAudioEngine(driver))
+        val lease = AudioFocusLease()
+        output.update(lease.initial(AudioManager.AUDIOFOCUS_REQUEST_DELAYED), 0)
+        assertEquals(0, driver.startCalls.get())
+        fun event(code: Int) = output.update(lease.change(code), 1)
+        event(AudioManager.AUDIOFOCUS_GAIN)
+        event(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(1, driver.startCalls.get())
+        event(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        event(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(1, driver.stopCalls.get())
+        event(AudioManager.AUDIOFOCUS_GAIN)
+        event(AudioManager.AUDIOFOCUS_LOSS)
+        event(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(2, driver.startCalls.get())
+        assertEquals(2, driver.stopCalls.get())
+        val denied = AudioFocusLease()
+        assertFalse(denied.initial(AudioManager.AUDIOFOCUS_REQUEST_FAILED))
+        assertFalse(denied.change(AudioManager.AUDIOFOCUS_GAIN))
+        val next = AudioFocusLease()
+        assertTrue(next.initial(AudioManager.AUDIOFOCUS_REQUEST_GRANTED))
+        next.close()
+        assertFalse(next.change(AudioManager.AUDIOFOCUS_GAIN))
     }
 }

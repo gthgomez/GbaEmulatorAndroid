@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 
 // One producer and one consumer. Neither cursor is reset while a callback can use it.
@@ -45,6 +46,27 @@ class StereoPcmQueue {
     return count;
   }
 
+  // Only the consumer sees rate transitions. A stream primed at 4x can
+  // otherwise retain 134 ms of old PCM indefinitely after returning to 1x.
+  // On a downshift, apply the steady-mode wall-time ceiling once, retaining
+  // enough input to supply even a callback larger than that ceiling.
+  [[nodiscard]] ReadResult dequeue_for_playback(std::int16_t* output, std::size_t frames,
+                                                 float rate, bool steady_music,
+                                                 std::size_t wall_backlog_frames) {
+    if (output == nullptr || frames == 0) return {0, 0};
+    rate = steady_music ? 1.0f : normalized_rate(rate);
+    const bool downshift = rate < previous_rate_;
+    previous_rate_ = rate;
+    auto limit = CapacityFrames;
+    if (steady_music || downshift) {
+      const auto wall_frames = std::min(CapacityFrames, std::max(wall_backlog_frames, frames));
+      // Round up for fractional rates. The whole queue need never be exceeded.
+      limit = static_cast<std::size_t>(std::min(
+          static_cast<double>(CapacityFrames), std::ceil(static_cast<double>(wall_frames) * rate)));
+    }
+    return dequeue(output, frames, rate, limit);
+  }
+
   // Only the callback can trim old samples, preserving ownership of the read cursor.
   [[nodiscard]] ReadResult dequeue(std::int16_t* output, std::size_t frames,
                                    float rate = 1.0f,
@@ -58,7 +80,7 @@ class StereoPcmQueue {
     const auto backlog = write - read;
     const auto discarded = backlog - std::min(backlog, std::max(max_backlog, frames));
     read += discarded;
-    rate = rate >= 1.0f ? std::min(rate, kMaxPlaybackRate) : 1.0f;
+    rate = normalized_rate(rate);
 
     if (rate == 1.0f) {
       const auto count = std::min(frames, write - read);
@@ -95,6 +117,10 @@ class StereoPcmQueue {
   static_assert(CapacityFrames > 0 && (CapacityFrames & (CapacityFrames - 1)) == 0);
   static_assert(std::atomic<std::size_t>::is_always_lock_free);
 
+  static constexpr float normalized_rate(float rate) {
+    return rate >= 1.0f ? std::min(rate, kMaxPlaybackRate) : 1.0f;
+  }
+
   static constexpr std::size_t sample_bytes(std::size_t frames) {
     return frames * kChannels * sizeof(std::int16_t);
   }
@@ -102,6 +128,7 @@ class StereoPcmQueue {
   std::array<std::int16_t, CapacityFrames * kChannels> samples_{};
   alignas(64) std::atomic<std::size_t> read_pos_{0};
   float read_phase_ = 0.0f;
+  float previous_rate_ = 1.0f;
   alignas(64) std::atomic<std::size_t> write_pos_{0};
 };
 

@@ -8,6 +8,7 @@ import com.gba.emulator.shell.EmulationFramePacer
 import com.gba.emulator.shell.EmulatorSession
 import com.gba.emulator.shell.GbaRuntimeBridge
 import com.gba.emulator.shell.GameplayKeypad
+import com.gba.emulator.shell.GameplayAudioOutput
 import com.gba.emulator.shell.PlaybackSpeedController
 import com.gba.emulator.shell.PlaytestDataLogger
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,7 @@ internal class GameplayLoop(
         var fresh = 0
         var guestCycles = 0L
         var nextAudit = 60
-        var audioRetryAt = 0L
+        val output = GameplayAudioOutput(audio)
         var discardedNanos = 0L
         val started = System.nanoTime()
         var lastFlush = started
@@ -95,13 +96,8 @@ internal class GameplayLoop(
                     lastControls = current
                 }
                 val wantAudio = !maximum && current.audioMode != AudioPlaybackMode.Mute
-                if (!wantAudio) {
-                    audio.stop()
-                    // A short mute or Max burst must not delay reopening until a previous retry deadline.
-                    audioRetryAt = now
-                } else if (now >= audioRetryAt) {
-                    if (!audio.start()) Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
-                    audioRetryAt = now + 1_000_000_000L
+                if (!output.update(wantAudio, now)) {
+                    Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
                 }
 
                 val count = speed.stepsForWallSlots(wake.slotsDue)

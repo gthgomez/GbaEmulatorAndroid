@@ -59,4 +59,39 @@ class EmulationFramePacerTest {
         val wake = pacer.onWake(EmulationFramePacer.GBA_FRAME_NS)
         assertEquals(1, wake.slotsDue)
     }
+
+    @Test
+    fun repeatedUiJitterAndMissedDeadlinesKeepTheOriginalFractionalPhase() {
+        val frame = EmulationFramePacer.GBA_FRAME_NS
+        for (refresh in listOf(60, 120)) {
+            val pacer = EmulationFramePacer()
+            val speed = PlaybackSpeedController()
+            var completed = 0L
+            var lost = 0L
+            var stalled = 0L
+            var delayed = 0
+            pacer.onWake(0)
+            for (tick in 1..(refresh * 120)) {
+                // Inject 0–2 ms wake jitter, a skipped refresh, and repeated
+                // quarter-second producer stalls on the emulation dispatcher.
+                if (tick % 109 == 0) continue
+                if (tick % 997 == 0) stalled += 250_000_000L
+                val now = tick * 1_000_000_000L / refresh + stalled + (tick % 3) * 1_000_000L
+                val wake = pacer.onWake(now)
+                val steps = speed.stepsForWallSlots(wake.slotsDue)
+                assertTrue(steps in 0..2)
+                if (wake.behindSchedule) delayed++
+                lost += wake.discardedNs + (wake.slotsDue - steps) * frame
+                completed += steps
+                val phase = now - lost - completed * frame
+                assertTrue(phase in 0 until frame)
+                assertEquals(frame - phase, pacer.nanosUntilNextSlot(now))
+            }
+            assertTrue(delayed > 0 && lost > 0)
+            // The admitted runtime remains within one frame of the exact
+            // hardware cadence, independent of the number of display wakes.
+            assertEquals(120 * EmulationFramePacer.TARGET_FPS,
+                completed + (lost - stalled).toDouble() / frame, 1.0)
+        }
+    }
 }

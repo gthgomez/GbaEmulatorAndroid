@@ -14,7 +14,7 @@ namespace {
 constexpr const char* kTag = "GbaApuAudio";
 // Roughly 250 ms at 32,768 Hz, including accelerated batches.
 constexpr std::size_t kRingCapacityFrames = 8192;
-constexpr std::size_t kSteadyMusicBacklogFrames = 4 * 549;
+constexpr std::size_t kWallBacklogFrames = 4 * 549;
 constexpr int32_t kOboeBufferCapacityFrames = 4096;
 constexpr std::size_t kPrerollFrames = 2 * 549;
 using AudioQueue = StereoPcmQueue<kRingCapacityFrames>;
@@ -34,9 +34,9 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
     auto* out = static_cast<std::int16_t*>(audio_data);
     const auto frames = static_cast<std::size_t>(num_frames);
     const bool steady = steady_music.load(std::memory_order_relaxed);
-    const auto read = ring.dequeue(out, frames,
-                                   steady ? 1.0f : playback_rate.load(std::memory_order_relaxed),
-                                   steady ? kSteadyMusicBacklogFrames : kRingCapacityFrames);
+    const auto read = ring.dequeue_for_playback(out, frames,
+                                                playback_rate.load(std::memory_order_relaxed),
+                                                steady, kWallBacklogFrames);
     if (read.discarded != 0) {
       trim_events.fetch_add(1, std::memory_order_relaxed);
       trimmed_frames.fetch_add(static_cast<std::uint32_t>(read.discarded), std::memory_order_relaxed);
