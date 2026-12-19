@@ -56,7 +56,7 @@ class GameplayDocumentTest {
             valid = createDownload(validName, bitmapRom().apply {
                 fileTag.toByteArray().copyInto(this, size - fileTag.length)
             })
-            launchApp()
+            verifyOverwriteDismissal(launchApp(), instrumentation)
             chooseDocument(invalidName)
             val invalidMessage = context.getString(R.string.status_rom_load_failed, RomValidator.ValidationError.TooSmall.message)
             requireNode("invalid ROM size error") { it.text?.toString() == invalidMessage }
@@ -259,9 +259,9 @@ class GameplayDocumentTest {
         error("Missing guest stop at its deliberate ARM trap. ${log.takeLast(2000)}")
     }
 
-    private fun launchApp() {
+    private fun launchApp(): MainActivity {
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        instrumentation.startActivitySync(intent)
+        return instrumentation.startActivitySync(intent) as MainActivity
     }
 
     private fun createDownload(name: String, bytes: ByteArray): Uri {
