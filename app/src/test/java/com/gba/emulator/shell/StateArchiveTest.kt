@@ -332,6 +332,20 @@ class StateArchiveTest {
             store.replaceFromRecovery(id, recovered)
             assertArrayEquals(recovered, store.read(id))
             assertTrue(Files.isRegularFile(backup.path))
+
+            // A retry after rotation must preserve the first upgrade copy.
+            val reopened = CartridgeSaveStore(temporary.root)
+            assertArrayEquals(recovered, reopened.readForEngine(id, engine))
+            val originalBytes = Files.readAllBytes(original.path)
+            val preUpgrade = CartridgeSaveFile.decode(id, originalBytes)
+            assertArrayEquals(ByteArray(id.sizeBytes) { 1 }, preUpgrade)
+            assertThrows(IOException::class.java) { reopened.replaceFromRecovery(id, preUpgrade) }
+            assertArrayEquals(recovered, reopened.read(id))
+            primary.writeBytes(byteArrayOf(2))
+            reopened.replaceFromRecovery(id, preUpgrade)
+            assertArrayEquals(preUpgrade, CartridgeSaveStore(temporary.root).readForEngine(id, engine))
+            assertArrayEquals(originalBytes, Files.readAllBytes(original.path))
+            assertArrayEquals(recovered, CartridgeSaveFile.decode(id, Files.readAllBytes(backup.path)))
         }
     }
 }
