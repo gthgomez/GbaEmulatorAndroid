@@ -174,7 +174,28 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # One-off recovery qualification on a disposable runner. Exercise a
+      # newer version code containing the previous locked engine.
+      - name: Build development seed for the locked recovery lane
+        if: matrix.qualification == 'locked'
+        env:
+          GBA_CORE_OVERRIDE: ${{ runner.temp }}/dev-seed-core
+        run: |
+          set -euo pipefail
+          test "$GBA_VERSION_CODE" -gt 10071
+          core=f983b9c07e78acc72cbc7eb71d44624fbb048f12
+          git init -q "$GBA_CORE_OVERRIDE"
+          git -C "$GBA_CORE_OVERRIDE" fetch -q --depth=1 https://github.com/gthgomez/GBA_Emulator.git "$core"
+          git -C "$GBA_CORE_OVERRIDE" checkout -q --detach FETCH_HEAD
+          git fetch --depth=1 origin 4a08276997d2a106403233305efd449f23bd18e6
+          git worktree add --detach "$RUNNER_TEMP/seed" 4a08276997d2a106403233305efd449f23bd18e6
+          cd "$RUNNER_TEMP/seed"
+          GBA_VERSION_CODE=10071 GBA_APP_REVISION="$(git rev-parse HEAD)" ./gradlew --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/seed.apk"
+          python3 tools/android_apk_qualification.py "$RUNNER_TEMP/seed.apk" "$core" development ed73298b81c80371c0d661fe11c18d987f66d20e
+
       - name: Build lower-version seed from the previous hosted baseline
+        if: matrix.qualification == 'development'
         env:
           GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
           GBA_CORE_OVERRIDE: ${{ matrix.qualification == 'development' && steps.core-dev.outputs.path || '' }}
