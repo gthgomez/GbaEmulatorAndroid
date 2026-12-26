@@ -8,10 +8,10 @@ This file records what was verified locally, how to reproduce it, and which
 device-only checks remain outstanding. It is not a substitute for the device
 soak checklist in `GBA_Emulator/docs/android-device-soak-checklist.md`.
 
-## 1. Pinned sibling core
+## 1. Pinned sibling core (October 2026 snapshot)
 
-The app builds against the sibling `GBA_Emulator` C++ core. The CI workflow
-(`.github/workflows/ci.yml`) pins an exact SHA for reproducible builds:
+For the current default engine, see [core.lock.json](../core.lock.json). The October build used the sibling `GBA_Emulator` C++ core. At that time the CI workflow
+(`.github/workflows/ci.yml`) pinned an exact SHA for reproducible builds:
 
 ```
 repository: gthgomez/GBA_Emulator
@@ -36,7 +36,7 @@ disabled) and fixed by core PR
 [#15](https://github.com/gthgomez/GBA_Emulator/issues/15) is closed with
 verification: frames 0-31 of the Emerald lab run match the pre-regression
 core bit-exact, and the 2026-08-14 evidence CRCs reproduce verbatim. The pin
-is now `ed73298` per the original re-bump criteria.
+was updated to `ed73298` per the original re-bump criteria.
 
 ### 2026-10-06 pin reconciliation (historical)
 
@@ -174,7 +174,7 @@ pause/resume.
 
 ```bash
 export ANDROID_HOME=/home/linuxuser/android-sdk
-python tools/bootstrap-core.py       # deps/GBA_Emulator @ ed73298 (qualified)
+python tools/bootstrap-core.py       # deps/GBA_Emulator at the revision in core.lock.json
 ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest --rerun-tasks
 ```
 

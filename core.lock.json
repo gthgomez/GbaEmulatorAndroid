@@ -2,8 +2,8 @@
   "schema_version": 1,
   "core": {
     "repository": "https://github.com/gthgomez/GBA_Emulator.git",
-    "commit": "ed73298b81c80371c0d661fe11c18d987f66d20e",
-    "commit_source": "Bumped to core main ed73298 (2026-10-06): real-game video regression fix (windowing bypass, GBA_Emulator#17/#15). Previous pin a36ebb19 was held back pending this fix. Re-bump criteria in docs/verification.md satisfied: issue closed + desktop lab confirms restored real-game framebuffer content.",
+    "commit": "535f32218bc2bfc902c35b367a85841e79fbc6bd",
+    "commit_source": "GBA_Emulator PR #73 (2026-12-26). Merge 535f322 has the same source tree as 6d1774c, the development engine tested in GbaEmulatorAndroid PR #13.",
     "abi_contract": "include/gba/core/android_core_bridge.hpp",
     "build_options": {
       "cxx_standard": 17,
