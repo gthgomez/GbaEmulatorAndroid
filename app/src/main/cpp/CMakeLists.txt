@@ -104,6 +104,16 @@ add_library(gbaemulator SHARED
     ${GBA_CORE_RUNTIME_SOURCES}
 )
 
+if(FLOWFRAME_SERIAL_COMPILE)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS serial_compile=1)
+    set_property(TARGET gbaemulator PROPERTY JOB_POOL_COMPILE serial_compile)
+endif()
+
+if(FLOWFRAME_LAB)
+    target_compile_definitions(gbaemulator PRIVATE FLOWFRAME_LAB)
+    target_sources(gbaemulator PRIVATE ../../lab/cpp/lab_audio.cpp)
+endif()
+
 add_dependencies(gbaemulator gba_verify_core)
 
 target_include_directories(gbaemulator PRIVATE

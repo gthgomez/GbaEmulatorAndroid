@@ -203,6 +203,26 @@ internal fun GameScreen(
         menuOpen = true
     }
 
+    fun chooseSpeed(value: PlaybackSpeedController.PlaybackSpeed) {
+        selectedSpeed = value
+        prefs.edit().putString(PREFS_SPEED, value.name).apply()
+    }
+    fun chooseAudio(value: AudioPlaybackMode) {
+        audioMode = value
+        prefs.edit().putString("audio", value.name).apply()
+    }
+    val observer = context.applicationContext as? PlaybackObserver
+    if (observer != null) {
+        SideEffect {
+            observer.controls = PlaybackControls(
+                menuOpen, loopActive && acceptingInput, audioFocused,
+                ::pause, { if (!loopActive && !stopped) menuOpen = false },
+                { speed, mode -> chooseSpeed(speed); chooseAudio(mode) }, keypad::setTouch,
+            )
+        }
+        DisposableEffect(observer) { onDispose { observer.controls = null } }
+    }
+
     fun newTimeline() {
         overlayText = ""
         failure = null
@@ -384,15 +404,9 @@ internal fun GameScreen(
                 status = statusText,
                 debugInfo = debugOverlay,
                 speed = selectedSpeed,
-                onSpeed = {
-                    selectedSpeed = it
-                    prefs.edit().putString(PREFS_SPEED, it.name).apply()
-                },
+                onSpeed = ::chooseSpeed,
                 audio = audioMode,
-                onAudio = {
-                    audioMode = it
-                    prefs.edit().putString("audio", it.name).apply()
-                },
+                onAudio = ::chooseAudio,
                 integerScale = integerScale,
                 onIntegerScale = {
                     integerScale = it

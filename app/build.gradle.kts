@@ -46,6 +46,9 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++17")
+                if (providers.gradleProperty("serialNativeBuild").orNull == "true") {
+                    arguments += "-DFLOWFRAME_SERIAL_COMPILE=ON"
+                }
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
@@ -74,6 +77,7 @@ android {
             initWith(getByName("debug"))
             applicationIdSuffix = ".lab"
             versionNameSuffix = "-lab"
+            externalNativeBuild.cmake.arguments += "-DFLOWFRAME_LAB=ON"
             matchingFallbacks += "debug"
         }
         release {

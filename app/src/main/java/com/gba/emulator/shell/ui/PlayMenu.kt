@@ -57,6 +57,14 @@ internal fun PlayMenu(
     Dialog(onDismissRequest = ::back, properties = DialogProperties(
         dismissOnClickOutside = false, usePlatformDefaultWidth = false,
     )) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        val observer = view.context.applicationContext as? PlaybackObserver
+        if (observer != null) {
+            DisposableEffect(view) {
+                observer.dialog = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                onDispose { observer.dialog = null }
+            }
+        }
         MaterialTheme(colorScheme = FlowframeColorSchemes.dark) {
             Surface(
                 modifier = Modifier.safeDrawingPadding().padding(8.dp).widthIn(max = 540.dp).fillMaxWidth(),

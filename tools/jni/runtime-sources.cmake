@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+include("${CORE}/cmake/GbaCoreSources.cmake")
+if(NOT GBA_CORE_RUNTIME_SOURCES)
+    message(FATAL_ERROR "The selected core provides no runtime sources")
+endif()
+list(JOIN GBA_CORE_RUNTIME_SOURCES "\n" runtime)
+file(WRITE "${OUT}" "${runtime}\n")
