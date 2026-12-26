@@ -158,9 +158,10 @@ class EmulatorSession internal constructor(
         val rom = current(sha)
         if (sharedRewind) {
             rewind.restoreNative(steps) {
-                prepareRestore()
-                check(GbaRuntimeBridge.nativeRestoreRewind(handle, steps)) { "Rewind rejected." }
-                restored()
+                withRestoreBackup {
+                    check(GbaRuntimeBridge.nativeRestoreRewind(handle, steps)) { "Rewind rejected." }
+                    restored()
+                }
             }
         } else rewind.restore(steps) {
             val state = StateArchive.decode(it, StateSlot.Transfer, sha, engine, rom.bytes, null)
@@ -519,21 +520,22 @@ class EmulatorSession internal constructor(
             if (closed.get() || handle == 0L) {
                 return GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall
             }
-            prepareRestore()
-            return GbaRuntimeBridge.loadSaveState(handle, stateBytes).also {
-                if (it == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) restored()
+            return withRestoreBackup {
+                GbaRuntimeBridge.loadSaveState(handle, stateBytes).also {
+                    if (it == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) restored()
+                }
             }
         }
     }
 
-    private fun prepareRestore() {
+    private fun <T> withRestoreBackup(restore: () -> T): T {
         flushCartridgeSaveLocked()
-        val rom = lastLoadedRom ?: return
-        val store = cartridgeSaves ?: return
-        val identity = saveIdentity(handle, rom) ?: return
+        val rom = lastLoadedRom ?: return restore()
+        val store = cartridgeSaves ?: return restore()
+        val identity = saveIdentity(handle, rom) ?: return restore()
         val previous = GbaRuntimeBridge.exportCartridgeSave(handle)
             ?: throw IOException("Could not capture cartridge save before restoring state")
-        store.retainPrevious(identity, previous)
+        return store.withRestoreBackup(identity, previous, expectedOnDisk, restore)
     }
 
     private fun restored() {

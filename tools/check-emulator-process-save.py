@@ -84,6 +84,28 @@ def verify_recovery(shell, sha, original):
         print(f"Verified {kind} backup sha256={hashlib.sha256(original).hexdigest()}", flush=True)
 
 
+def wait_for_stop(shell, pid, timeout=5.0):
+    """Allow the killed PID to disappear. Never accept a restart or an ADB error."""
+    end = time.monotonic() + timeout
+    polls = 0
+    while True:
+        result = shell("pidof", PACKAGE, check=False)
+        found = result.stdout.strip()
+        if result.stderr:
+            raise RuntimeError(f"pidof diagnostic during stop: {result.stderr!r}")
+        if result.returncode == 1 and not found:
+            print(f"Verified exit of pid={pid} after {polls} pending observations", flush=True)
+            return
+        if result.returncode != 0 or not found:
+            raise RuntimeError(f"Could not verify process exit (pidof returned {result.returncode})")
+        if found != pid.encode("ascii"):
+            raise RuntimeError(f"Unexpected process after force-stop: {found!r}")
+        if time.monotonic() >= end:
+            raise RuntimeError(f"The target process {pid} survived the requested stop")
+        polls += 1
+        time.sleep(0.1)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--upgrade", help="install this newer APK after the first verified flush")
@@ -181,8 +203,7 @@ def main():
                 verify_recovery(shell, sha, original)
             print(f"pid={pid} guest_marker={marker:#x} save_sha256={hashlib.sha256(raw).hexdigest()}", flush=True)
             shell("am", "force-stop", PACKAGE)
-            if shell("pidof", PACKAGE, check=False).stdout.strip():
-                raise RuntimeError("The target process survived the requested stop")
+            wait_for_stop(shell, pid)
         print("PASS: two cold processes, two guest-written markers, two verified SRAM files and matching backups")
     finally:
         if shell("run-as", PACKAGE, "cat", FIXTURE, check=False).stdout == rom:

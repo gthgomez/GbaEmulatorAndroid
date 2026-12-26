@@ -214,6 +214,9 @@ class SaveRecoveryTest {
         Files.move(file.toPath(), temporary.root.resolve("retained").toPath())
         assertThrows(IOException::class.java) { store.write(identity, next, old) }
         assertThrows(IOException::class.java) { store.write(identity, old, old) }
+        assertThrows(IOException::class.java) {
+            store.withRestoreBackup(identity, old, old) { error("Deleted save allowed restore") }
+        }
         assertTrue(!file.exists())
         store.replaceFromRecovery(identity, old)
         assertArrayEquals(old, store.read(identity))

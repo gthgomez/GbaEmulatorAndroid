@@ -112,6 +112,9 @@ internal class GameplayLoop(
                     val stepMillis = (stepped - stepStarted) / 1_000_000.0
                     guestCycles += frame.schedulerCyclesDelta
                     if (!frame.frameComplete) return frame
+                    // The native step is synchronous. Pause may have cancelled us
+                    // while it ran. Don't start a new stream or post that picture.
+                    if (!currentCoroutineContext().isActive) return null
                     completed++
                     meter.complete(stepped, stepped - stepStarted)
                     val silentFrames = silence.advance(frame.schedulerCyclesDelta)
@@ -128,7 +131,16 @@ internal class GameplayLoop(
                         }
                     }
                     if (frame.hasFreshVideo) {
-                        viewport.submit(generation, video, meter.presentation, keypad.sampledTransitionNanos)
+                        // A catch-up batch already owes a newer picture. Avoid
+                        // competing with emulation for CPU on intermediate frames.
+                        // Keep the first picture after a rebind and every input edge.
+                        val edge = keypad.sampledTransitionNanos
+                        if (shouldPresentFrame(index, count, edge,
+                                viewport.lastPresentedGeneration.value == generation)) {
+                            viewport.submit(generation, video, meter.presentation, edge)
+                        } else {
+                            meter.presentation.skip()
+                        }
                         fresh++
                     }
 
@@ -153,6 +165,7 @@ internal class GameplayLoop(
                         val sound = audio.metrics
                         Log.i(LOG_TAG, "gameplay completed=$completed fresh=$fresh posted=${present.posted} " +
                             "reused=${present.reused} skipped=${present.skipped} " +
+                            "lockP95us=${present.lock.p95} drawAndPostP95us=${present.draw.p95} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
                             "guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
                             "discardedWallNanos=$discardedNanos audio=$sound unavailableAudioFrames=${audio.framesWithoutStream}")
@@ -189,6 +202,9 @@ internal class GameplayLoop(
         const val LOG_TAG = "FlowframeEmu"
     }
 }
+
+internal fun shouldPresentFrame(index: Int, count: Int, input: Long?, hasPicture: Boolean): Boolean =
+    index == count - 1 || input != null || !hasPicture
 
 /** Convert nominal guest cycles into silent stereo frames without rounding up every video frame. */
 internal class SilentFrameClock {

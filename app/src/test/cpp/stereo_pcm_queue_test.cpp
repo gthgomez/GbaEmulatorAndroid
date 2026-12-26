@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iostream>
 #include <thread>
+#include <random>
 
 namespace {
 
@@ -184,7 +185,7 @@ void test_cold_producer() {
   }
 }
 
-void check_refill_clock(std::size_t cycles_per_batch) {
+void check_refill_clock(std::size_t cycles_per_batch, std::size_t late_phase) {
   const auto clock = [=](std::size_t batch) { return batch * cycles_per_batch / 512; };
   // Run the video producer and audio callback on a shared sample clock.
   // Late video batches recur every seven frames. One startup stall must
@@ -199,7 +200,7 @@ void check_refill_clock(std::size_t cycles_per_batch) {
     gaps.finish_callback(out.data(), 0, block);
     std::size_t batches = 0, copied = 0;
     for (std::size_t time = 0; time < 32768 * 10; time += block) {
-      while (clock(batches) + (batches % 7 == 3 ? 200 : 0) <= time) {
+      while (clock(batches) + (batches % 7 == late_phase ? 200 : 0) <= time) {
         const auto count = clock(batches + 1) - clock(batches);
         for (std::size_t i = 0; i < count; ++i) {
           pcm[2 * i] = static_cast<std::int16_t>((clock(batches) + i) % 30000);
@@ -209,7 +210,7 @@ void check_refill_clock(std::size_t cycles_per_batch) {
         ++batches;
       }
       const auto result = read();
-      if (result.frames || copied || time >= (block < 549 ? 549u : 1098u)) {
+      if (result.frames || copied || time >= 1098u) {
         expect(result.frames + result.prefix == block, "no missing tail after refill");
       }
       if (copied) expect(result.prefix == 0, "uninterrupted after refill");
@@ -231,7 +232,7 @@ void check_refill_clock(std::size_t cycles_per_batch) {
         const auto offset = 2 * (result.prefix + index);
         expect(out[offset] == expected && out[offset + 1] == -expected,
                "mid-block recovery ramps up at the first real sample");
-        expect(gaps.callbacks == 3, "partial recovery counts exactly one additional gap");
+        expect(gaps.callbacks == 2 + time / block, "partial recovery counts exactly one additional gap");
       }
       copied += result.frames;
       expect(gaps.frames == time + 2 * block - copied, "all silent frames reported");
@@ -241,8 +242,12 @@ void check_refill_clock(std::size_t cycles_per_batch) {
 }
 
 void test_refill_after_empty_callback() {
-  check_refill_clock(549 * 512);  // Fixed upper-bound batch.
-  check_refill_clock(280896);     // Real alternating 548/549 output clock.
+  // Delay each possible batch after the first, including the second
+  // while the queue still contains exactly one video frame of PCM.
+  for (std::size_t phase = 1; phase < 7; ++phase) {
+    check_refill_clock(549 * 512, phase);  // Fixed upper-bound batch.
+    check_refill_clock(280896, phase);     // Real alternating 548/549 output clock.
+  }
 
   StereoPcmQueue<8192> queue;
   std::array<std::int16_t, 2 * 1200> pcm{};
@@ -285,6 +290,36 @@ void test_mixed_refill() {
       copied += r.frames;
       expect(copied + queue.available_frames() == written &&
                  gaps.frames == t + blocks[0] - copied, "mixed frame accounting");
+    }
+  }
+}
+
+void test_irregular_refill() {
+  // Draw a fresh request size on every callback, including bursts after
+  // several small requests. Delay the producer independently of the burst.
+  constexpr std::size_t sizes[] = {32, 64, 96, 128, 160, 192, 224, 256, 274, 300,
+                                   384, 512, 548, 549, 550, 600, 640, 768, 800, 822};
+  for (unsigned seed = 0; seed < 256; ++seed) {
+    std::mt19937 rng(seed);
+    StereoPcmQueue<8192> queue;
+    std::array<std::int16_t, 1644> out{}, pcm{};
+    auto read = [&](std::size_t n) { return queue.dequeue_for_playback(out.data(), n, 1, false, 2196); };
+    expect(read(32).frames == 0, "initial starvation");
+    std::size_t written = 0, delay = 0, batch = 0, copied = 0;
+    for (std::size_t time = 0; time < 2 * 32768;) {
+      const auto block = sizes[rng() % std::size(sizes)];
+      while (written + delay <= time) {
+        const auto next = ++batch * 280896 / 512;
+        expect(queue.enqueue(pcm.data(), next - written) == next - written, "irregular refill fits");
+        written = next;
+        delay = rng() % 201;
+      }
+      const auto r = read(block);
+      if (copied) expect(r.frames == block, "no subsequent gap after an unexpected larger burst");
+      else expect(time + (r.frames ? r.prefix : block) <= 1098, "irregular refill deadline");
+      copied += r.frames;
+      expect(copied + queue.available_frames() == written, "irregular recovery preserves all samples");
+      time += block;
     }
   }
 }
@@ -397,6 +432,7 @@ int main() {
   test_cold_producer();
   test_refill_after_empty_callback();
   test_mixed_refill();
+  test_irregular_refill();
   test_dropout_edges();
   test_concurrent_stereo_order();
   test_callback_starvation();

@@ -144,6 +144,17 @@ fun main(args: Array<String>) {
         points(1)
         writer.write(id, disk, competing)
 
+        // The clean-save fast path after pausing must not skip the guard.
+        session.flushCartridgeSave().getOrThrow()
+        val clean = checkNotNull(store.read(id))
+        writer.write(id, competing, clean)
+        check(runCatching { session.rewindFrames(sha, 1) }.exceptionOrNull() is IOException)
+        check(competing.contentEquals(store.read(id)))
+        check(before.contentEquals(state()))
+        points(1)
+        writer.write(id, clean, competing)
+        println("Verified dirty and clean rewind conflicts preserve the session and history")
+
         val other = cart(game.bytes.copyOf(game.bytes.size + 4))
         load(other)
         val switched = session.timeline(other.sha256)

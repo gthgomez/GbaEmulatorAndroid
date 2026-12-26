@@ -147,6 +147,18 @@ internal class CartridgeSaveStore(filesDir: File) {
         recovery.retainCartridge(identity, CartridgeSaveFile.encode(identity, payload))
     }
 
+    // An unchanged guest save skips the flush. Recheck the actual primary
+    // even then, and exclude competing writers until the restore completes.
+    fun <T> withRestoreBackup(
+        identity: CartridgeSaveIdentity, payload: ByteArray, expected: ByteArray?, restore: () -> T,
+    ): T = withSaveLock(directory) {
+        if (!read(identity).contentEquals(expected)) {
+            throw IOException("Cartridge save changed or disappeared. Export current progress before reopening.")
+        }
+        retainPrevious(identity, payload)
+        restore()
+    }
+
     fun replaceFromRecovery(identity: CartridgeSaveIdentity, payload: ByteArray) = withSaveLock(directory) {
         val replacement = CartridgeSaveFile.encode(identity, payload)
         val primary = path(identity)
