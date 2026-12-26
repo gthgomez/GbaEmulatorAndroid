@@ -117,7 +117,25 @@ class StereoPcmQueue {
     if (output == nullptr || frames == 0) return {0, 0};
     rate = steady_music ? 1.0f : normalized_rate(rate);
     const bool downshift = rate < previous_rate_;
+    // Switching from 1x consumption (including Steady Music) to 4x Sync
+    // can exhaust a whole 1x queue before the next video frame arrives.
+    // Finish up to one video period at 1x while the producer accelerates.
+    // Do this only on a live transition, never on a primed stream startup.
+    if (rate != previous_rate_) {
+      const bool accelerate = previous_rate_ == 1.0f && (rate == 2 || rate == 3 || rate == 4);
+      upshift_budget_ = accelerate && started_ && CapacityFrames >= 3 * kBatch * rate ? kBatch : 0;
+    }
     previous_rate_ = rate;
+    if (upshift_budget_) {
+      const auto pending = write_pos_.load(std::memory_order_acquire) -
+                           read_pos_.load(std::memory_order_relaxed);
+      if (frames <= upshift_budget_ && pending >= frames && pending < 2 * kBatch * rate) {
+        upshift_budget_ -= frames;
+        rate = 1.0f;
+      } else {
+        upshift_budget_ = 0;
+      }
+    }
     auto limit = CapacityFrames;
     if (steady_music || downshift) {
       const auto wall_frames = std::min(CapacityFrames, std::max(wall_backlog_frames, frames));
@@ -149,7 +167,8 @@ class StereoPcmQueue {
         return {0, 0};
       }
     }
-    auto result = dequeue(output + prefix * kChannels, frames - prefix, rate, limit);
+    auto result = dequeue(output + prefix * kChannels, frames - prefix, rate, limit, steady_music);
+    started_ = result.frames != 0;
     result.prefix = prefix;
     refill_ = result.frames == 0 && rate == 1.0f;
     waited_ = 0;
@@ -159,7 +178,8 @@ class StereoPcmQueue {
   // Only the callback can trim old samples, preserving ownership of the read cursor.
   [[nodiscard]] ReadResult dequeue(std::int16_t* output, std::size_t frames,
                                    float rate = 1.0f,
-                                   std::size_t max_backlog = CapacityFrames) {
+                                   std::size_t max_backlog = CapacityFrames,
+                                   bool blend_trim = false) {
     if (output == nullptr || frames == 0) {
       return {0, 0};
     }
@@ -180,6 +200,22 @@ class StereoPcmQueue {
       std::memcpy(output, samples_.data() + slot * kChannels, sample_bytes(first));
       if (first < count) {
         std::memcpy(output + first * kChannels, samples_.data(), sample_bytes(count - first));
+      }
+      // In Steady Music fast-forward the latency cap may skip a block
+      // on every callback. Continue the untrimmed waveform at the seam,
+      // then crossfade to the retained block over at most 1.46 ms.
+      // Both regions are still owned by this reader until read_pos_ moves.
+      if (blend_trim && discarded && count >= 2) {
+        const auto length = static_cast<int>(std::min<std::size_t>(48, count));
+        const int span = length - 1;
+        for (int i = 0; i < span; ++i) {
+          const auto old = (read - discarded + i) % CapacityFrames;
+          for (std::size_t c = 0; c < kChannels; ++c) {
+            auto& sample = output[i * kChannels + c];
+            const int original = samples_[old * kChannels + c];
+            sample = static_cast<std::int16_t>((original * (span - i) + sample * i) / span);
+          }
+        }
       }
       read_pos_.store(read + count, std::memory_order_release);
       return {count, discarded};
@@ -238,6 +274,8 @@ class StereoPcmQueue {
   float previous_rate_ = 1.0f;
   // ceil(280896 guest cycles / 512 cycles per stereo frame).
   static constexpr std::size_t kBatch = 549;
+  bool started_ = false;
+  std::size_t upshift_budget_ = 0;
   bool refill_ = false;
   std::size_t waited_ = 0;
   StereoDecimator filter_;

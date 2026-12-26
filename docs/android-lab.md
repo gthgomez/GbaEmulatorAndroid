@@ -1,10 +1,8 @@
-# Flowframe playback reproducer
+# Flowframe playback regression tests
 
-This test reproduces the debug build's automatic startup when a smoke-test ROM is cached. A green result means the reproduction worked. The expected player experience is to wait for a game selection. When that behavior changes, invert the second startup assertion and launch playback explicitly before checking counters.
+The player waits for game selection even when the debug cache contains a smoke ROM. The debug button still works. Process-save automation requests `com.gba.emulator.shell.RUN_SMOKE` explicitly. Ordinary cold launches never request that action.
 
-## Run
-
-Use the locked core checkout as for a debug build. Build the separate `com.gba.emulator.shell.lab` variant. The lab manifest and observer are limited to this variant. The test generates a short pulse routine at runtime in its own cache. It does not import the player's library or saves.
+Build with the pinned core and [Android Lab 0.3](https://github.com/gthgomez/AndroidLab). The separate lab package generates a small pulse routine. Its private cache, playback capture permissions, command handler and recording code are separate from the regular installation. Use a complete APK build for the ABIs in the project. On constrained hosts add `-PserialNativeBuild=true` and `--max-workers=1`.
 
 ```powershell
 .\gradlew.bat :app:assembleLab
@@ -12,20 +10,27 @@ android-lab plan --project . --suite playback
 android-lab run --project . --suite playback
 ```
 
-For an owner-directed test on an unlocked, connected arm64 phone, use [Android Lab 0.2 or later](https://github.com/gthgomez/AndroidLab). The owner's initial request covers in-scope retries on the same verified phone. Check the plan against the reviewed build before using its single-use ID. Keep the test in the foreground. A preexisting lab install blocks this route.
+For a connected arm64 phone the owner's request covers the named test and retries on the same verified device. Review the package, file digest, actions and private phone tag, then repeat the exact command with the single-use plan ID. Keep the phone unlocked and the app in front.
 
 ```powershell
 android-lab devices list
-android-lab supervise --device ALIAS --project . --suite phone-playback
-android-lab supervise --device ALIAS --project . --suite phone-playback --confirm PLAN_ID
+android-lab supervise --device ALIAS --project . --suite phone-matrix --live
+android-lab supervise --device ALIAS --project . --suite phone-matrix --live --confirm PLAN_ID
 android-lab report --last
 ```
 
-## Interpret the run
+| Suite | What to check |
+|---|---|
+| `playback`, `phone-playback` | Empty and cached launches remain outside Play. Start the synthetic ROM explicitly. Require advancing frames, posts and callbacks and a non-silent input and output. |
+| `phone-matrix` | Same startup controls. Compare 1×, 2× and 4× in Sync and Steady Music, then verify pause, menu and resume. Inspect all seven windows. |
+| `phone-mix` | Add `--allow-mix` in both commands. Accept Android's audio and projection prompts. The test starts in the library and requests shared playback for a two-second system mix comparison. No microphone data or screen video is read. |
 
-1. A fresh install opens without a cached probe. After about three seconds the observer creates the synthetic input. The app should still be outside Play.
-2. The suite relaunches the same APK without pressing Play. The debug startup path in `MainActivity` finds the cached input and takes the app to Play.
-3. After at least 15 seconds, two fresh samples must show increasing guest frames, presentation posts and audio callbacks. Check cleanup separately.
-4. Inspect `missing`, `trimmed`, `dropped`, `queued`, `discarded_ms` and `callback_max_ns`. The audio callback counts missed input, deliberate backlog trimming and producer overflow separately. These counters do not measure speaker output.
+Add `--interactive` to a supervised controls suite to continue with typed local input. Pass `--replay PATH_TO_REPLAY_JSON` on both plan and run for repeat testing. Use `android-lab compare BEFORE_SESSION AFTER_SESSION` to compare the same actions. Keep all local reports private.
 
-For the existing debug installation, a local operator can run `android-lab supervise --device ALIAS --observe-apk PATH --launch --seconds 20` with the matching original debug APK. As above, repeat the reviewed plan with `--confirm PLAN_ID`. A launch can trigger normal gameplay and save behavior. Compare the before and after samples. The observer checks if the smoke file exists and collects numeric log fields. A positive cache check alone cannot identify the game or prove which route ran. The normal app and synthetic test can have different speed, audio mode and workload.
+## Reading the evidence
+
+Each `trace-N/index.html` aligns screenshots, counters, actions and audio with the device monotonic clock. The lab variant silences the synthetic tone after measuring the callback. Only the explicitly approved mix recording sends a signal to Android, at one eighth amplitude for up to two seconds. The game viewport is deliberately blank in this audio fixture. The in-game overlay and pause dialog remain visible. `in` is guest PCM before queueing, `out` is the Oboe callback buffer before the lab monitor gain and `mix` is optional playback captured by Android for this app's UID and game usage. A shared mix test changes routing and latency. None of these measures the physical speaker.
+
+Counter deltas use samples within each recording and exclude changes of stream or settings. Inspect missing frames, overflow drops, freezes, pauses, trim activity, input versus output levels and audio gaps separately. Steady Music discards surplus guest PCM to bound latency at high speed. It crossfades both stereo channels at a cut. Mean absolute callback boundary steps are useful for comparisons with the same synthetic signal and callback size. Natural waveform edges also contribute. A completed control script can still identify audio faults.
+
+The existing debug app supports a separate numeric observer with the original installed APK. See Android Lab's supervised workflow. Existing game workloads, mode and speed can differ from this fixture.

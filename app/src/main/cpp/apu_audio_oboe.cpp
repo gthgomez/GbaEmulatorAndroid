@@ -1,5 +1,8 @@
 #include "apu_audio_oboe.h"
 #include "stereo_pcm_queue.h"
+#ifdef FLOWFRAME_LAB
+#include "../../lab/cpp/lab_audio.h"
+#endif
 
 #include <android/log.h>
 #include <oboe/Oboe.h>
@@ -42,6 +45,9 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
       trimmed_frames.fetch_add(static_cast<std::uint32_t>(read.discarded), std::memory_order_relaxed);
     }
     dropouts.finish_callback(out, read.frames, frames, read.prefix);
+#ifdef FLOWFRAME_LAB
+    lab_audio::copy(1, out, frames);
+#endif
     if (startup.observe(out, frames)) {
       first_signal_callback_ns.store(static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(started - start_time).count()),
@@ -53,6 +59,9 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
     if (ns > max_callback_ns.load(std::memory_order_relaxed)) {
       max_callback_ns.store(ns, std::memory_order_relaxed);
     }
+#ifdef FLOWFRAME_LAB
+    lab_audio::monitor(out, frames);
+#endif
     callback_count.fetch_add(1, std::memory_order_relaxed);
     return oboe::DataCallbackResult::Continue;
   }
@@ -134,6 +143,15 @@ bool GbaApuAudioOutput::start(Owner owner, bool steady_music, float playback_rat
       ->setErrorCallback(holder->callback)
       ->setBufferCapacityInFrames(kOboeBufferCapacityFrames);
 
+#ifdef FLOWFRAME_LAB
+  // Only the optional, user-approved system mix test requests a shared
+  // stream. Keep the latency and routing of the normal matrix unchanged.
+  if (lab_audio::shared_mix()) {
+    builder.setPerformanceMode(oboe::PerformanceMode::None)
+        ->setSharingMode(oboe::SharingMode::Shared)
+        ->setAllowedCapturePolicy(oboe::AllowedCapturePolicy::All);
+  }
+#endif
   const oboe::Result open_result = builder.openStream(holder->stream);
   if (open_result != oboe::Result::OK || holder->stream == nullptr) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "openStream failed: %s",
@@ -158,6 +176,9 @@ bool GbaApuAudioOutput::start(Owner owner, bool steady_music, float playback_rat
     return false;
   }
 
+#ifdef FLOWFRAME_LAB
+  lab_audio::set_device(holder->stream->getDeviceId());
+#endif
   ++stream_generation_;
   holder_ = std::move(holder);
   return true;
@@ -199,6 +220,9 @@ void GbaApuAudioOutput::stop_locked() {
                       static_cast<unsigned long long>(callback.startup.silent_frames.load()),
                       static_cast<unsigned long long>(callback.first_signal_callback_ns.load()),
                       static_cast<int>(callback.startup.signal_seen.load()));
+#ifdef FLOWFRAME_LAB
+  lab_audio::set_device(0);
+#endif
   holder_.reset();
 }
 
@@ -209,6 +233,9 @@ bool GbaApuAudioOutput::enqueue_interleaved_pcm16(Owner owner, const std::int16_
       frame_count == 0 || samples == nullptr) {
     return false;
   }
+#ifdef FLOWFRAME_LAB
+  lab_audio::copy(0, samples, frame_count);
+#endif
   const auto accepted = holder_->callback->ring.enqueue(samples, frame_count);
   if (accepted && holder_->first_enqueue_ns < 0) {
     holder_->first_enqueue_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(

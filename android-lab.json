@@ -3,15 +3,35 @@
     "playback": {
       "prebuilt": true,
       "variant": "lab",
-      "timeout": 420,
+      "timeout": 540,
       "workflow": "tools/lab-playback.json"
     },
     "phone-playback": {
       "prebuilt": true,
       "variant": "lab",
-      "timeout": 150,
-      "requires": ["native_arm64"],
+      "timeout": 270,
+      "requires": [
+        "native_arm64"
+      ],
       "workflow": "tools/lab-playback.json"
+    },
+    "phone-matrix": {
+      "prebuilt": true,
+      "variant": "lab",
+      "timeout": 270,
+      "requires": [
+        "native_arm64"
+      ],
+      "workflow": "tools/lab-matrix.json"
+    },
+    "phone-mix": {
+      "prebuilt": true,
+      "variant": "lab",
+      "timeout": 270,
+      "requires": [
+        "native_arm64"
+      ],
+      "workflow": "tools/lab-mix.json"
     }
   }
 }

@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {"op":"assert_metric","name":"staged","min":1,"timeout":15},
+    {"op":"assert_metric","name":"play","max":0},
+    {"op":"exercise","actions":[
+      {"action":"authorize_mix","shared":1},
+      {"action":"play"},
+      {"action":"wait","ms":3000},
+      {"action":"record","ms":2000,"mix":1,"require_signal":1}
+    ]},
+    {"op":"assert_metric","name":"play","min":1,"timeout":15},
+    {"op":"assert_progress","names":["frames","posts","callbacks"],"timeout":17}
+  ]
+}

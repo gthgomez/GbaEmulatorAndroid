@@ -167,7 +167,12 @@ internal class GameplayLoop(
                             "reused=${present.reused} skipped=${present.skipped} " +
                             "lockP95us=${present.lock.p95} drawAndPostP95us=${present.draw.p95} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
-                            "guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
+                            "speedFactor=" + (if (maximum) 0 else current.speed.multiplier) +
+                            " playbackMode=" + when (current.audioMode) {
+                                AudioPlaybackMode.Sync -> 1
+                                AudioPlaybackMode.SteadyMusic -> 2
+                                AudioPlaybackMode.Mute -> 3
+                            } + " guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
                             "discardedWallNanos=$discardedNanos audio=$sound unavailableAudioFrames=${audio.framesWithoutStream}")
                         nextAudit = if (nextAudit == 60) 300 else nextAudit + 300
                     }

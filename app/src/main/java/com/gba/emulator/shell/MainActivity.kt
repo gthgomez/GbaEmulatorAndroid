@@ -83,7 +83,12 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     val context = this@MainActivity
-                    if (BuildConfig.DEBUG && session.loadedRom == null && PushedRomLoader.hasPushedRom(context)) {
+                    // A cached test input is not a request to play it. Only the explicit
+                    // process-test action opts in, once, on a cold debug launch.
+                    if (BuildConfig.DEBUG && savedInstanceState == null &&
+                        intent.action == "com.gba.emulator.shell.RUN_SMOKE" &&
+                        session.loadedRom == null && PushedRomLoader.hasPushedRom(context)
+                    ) {
                         withContext(Dispatchers.IO) {
                             PushedRomLoader.load(context).mapCatching { loaded ->
                                 check(session.loadDebugProbe(loaded)) { "Debug probe skipped" }

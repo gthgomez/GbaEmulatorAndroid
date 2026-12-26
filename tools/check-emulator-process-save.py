@@ -152,7 +152,8 @@ def main():
                 if after <= before or shell("run-as", PACKAGE, "cat", save).stdout != raw:
                     raise RuntimeError("In-place upgrade did not advance version and preserve save bytes")
                 print(f"Updated version {before} to {after}, verified unchanged SRAM envelope")
-            shell("am", "start", "-W", "-n", PACKAGE + "/com.gba.emulator.shell.MainActivity")
+            shell("am", "start", "-W", "-a", "com.gba.emulator.shell.RUN_SMOKE",
+                  "-n", PACKAGE + "/com.gba.emulator.shell.MainActivity")
             pid = shell("pidof", PACKAGE).stdout.strip().decode()
             if not pid.isdecimal() or pid in pids:
                 raise RuntimeError(f"Expected a fresh target process, got {pid!r}")

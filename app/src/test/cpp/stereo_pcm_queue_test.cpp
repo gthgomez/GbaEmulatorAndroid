@@ -67,6 +67,49 @@ void test_fractional_rate_and_latency_limit() {
          "only the consumer discards old samples to limit latency");
 }
 
+void test_live_sync_upshift() {
+  // A 96-frame callback repeats roughly six times per GBA frame. A cold
+  // switch to 4x would need 2304 frames even before a late first batch.
+  StereoPcmQueue<8192> queue;
+  std::array<std::int16_t, 2 * 4392> pcm{};
+  std::array<std::int16_t, 2 * 96> out{};
+  expect(queue.enqueue(pcm.data(), 2000) == 2000, "seed live playback");
+  expect(queue.dequeue_for_playback(out.data(), 96, 1, true, 2196).frames == 96, "establish Steady Music");
+  for (int i = 0; i < 6; ++i) {
+    auto read = queue.dequeue_for_playback(out.data(), 96, 4, false, 2196);
+    expect(read.frames == 96 && !read.discarded && !read.prefix, "bridge one delayed production interval");
+  }
+  expect(queue.available_frames() == 1040, "switch finishes within one video period");
+  expect(queue.enqueue(pcm.data(), 2196) == 2196, "first 4x batch");
+  expect(queue.dequeue_for_playback(out.data(), 96, 4, false, 2196).frames == 96 &&
+         queue.available_frames() == 2852, "stable Sync consumes four frames per output");
+}
+
+void test_steady_trim_crossfade() {
+  StereoPcmQueue<256> queue;
+  std::array<std::int16_t, 512> input{}, out{};
+  // Start close enough to the ring end that the old block wraps.
+  expect(queue.enqueue(input.data(), 240) == 240, "prime wrap");
+  expect(queue.dequeue(out.data(), 240).frames == 240, "drain prime");
+  for (int i = 0; i < 192; ++i) {
+    input[2*i] = i < 96 ? 23500 : -23500;
+    input[2*i+1] = -input[2*i];
+  }
+  expect(queue.enqueue(input.data(), 192) == 192, "enqueue opposite phases");
+  auto r = queue.dequeue_for_playback(out.data(), 64, 1, true, 96);
+  expect(r.discarded == 96 && r.frames == 64 && queue.available_frames() == 32,
+         "blend preserves latency bound and frame accounting");
+  for (int i = 0; i < 64; ++i) {
+    const int left = 23500 - 1000 * std::min(47, i);
+    expect(out[2*i] == left && out[2*i+1] == -left,
+           "steady trim joins both channels smoothly and ends at retained PCM");
+  }
+  expect(queue.dequeue(out.data(), 32).frames == 32, "drain tail");
+  expect(queue.enqueue(input.data(), 98) == 98, "seed small trim");
+  r = queue.dequeue_for_playback(out.data(), 2, 1, true, 2);
+  expect(r.discarded == 96 && out[0] == 23500 && out[2] == -23500, "short callback endpoints");
+}
+
 void test_rate_change_bounds_old_pcm_once() {
   StereoPcmQueue<8192> queue;
   constexpr std::size_t ceiling = 4 * 549;
@@ -436,6 +479,8 @@ int main() {
   test_dropout_edges();
   test_concurrent_stereo_order();
   test_callback_starvation();
+  test_live_sync_upshift();
+  test_steady_trim_crossfade();
   test_rate_change_bounds_old_pcm_once();
   std::cout << "Stereo PCM queue tests passed\n";
 }

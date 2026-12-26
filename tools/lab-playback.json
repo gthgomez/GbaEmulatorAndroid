@@ -1,14 +1,23 @@
 {
   "steps": [
-    {"op": "assert_metric", "name": "cached_at_launch", "max": 0, "timeout": 25},
-    {"op": "assert_metric", "name": "staged", "min": 1, "timeout": 15},
-    {"op": "assert_metric", "name": "play", "max": 0},
-    {"op": "relaunch"},
-    {"op": "assert_metric", "name": "cached_at_launch", "min": 1, "timeout": 25},
-    {"op": "assert_metric", "name": "play", "min": 1, "timeout": 15},
-    {"op": "assert_metric", "name": "posts", "min": 1, "timeout": 15},
-    {"op": "assert_metric", "name": "callbacks", "min": 1, "timeout": 15},
-    {"op": "assert_metric", "name": "elapsed_ms", "min": 15000, "timeout": 30},
-    {"op": "assert_progress", "names": ["frames", "posts", "callbacks"], "timeout": 10}
+    {"op":"assert_metric","name":"cached_at_launch","max":0,"timeout":25},
+    {"op":"assert_metric","name":"staged","min":1,"timeout":15},
+    {"op":"assert_metric","name":"play","max":0},
+    {"op":"relaunch"},
+    {"op":"assert_metric","name":"cached_at_launch","min":1,"timeout":25},
+    {"op":"assert_metric","name":"play","max":0},
+    {"op":"exercise","actions":[
+      {"action":"shot"},
+      {"action":"play"},
+      {"action":"wait","ms":1000},
+      {"action":"shot"},
+      {"action":"button","mask":1,"ms":200}
+    ]},
+    {"op":"assert_metric","name":"play","min":1,"timeout":15},
+    {"op":"assert_progress","names":["frames","posts","callbacks"],"timeout":17},
+    {"op":"assert_metric","name":"elapsed_ms","min":15000,"timeout":30},
+    {"op":"exercise","actions":[
+      {"action":"record","ms":3000,"require_signal":1}
+    ]}
   ]
 }
