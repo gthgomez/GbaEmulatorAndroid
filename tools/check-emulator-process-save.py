@@ -118,16 +118,23 @@ def main():
             if not pid.isdecimal() or pid in pids:
                 raise RuntimeError(f"Expected a fresh target process, got {pid!r}")
             pids.append(pid)
-            deadline = time.monotonic() + 75
+            # Keep the preview running past cold-start composition. Save
+            # probes on the ordinary packages retain their original scope.
+            preview = PACKAGE.endswith(".preview")
+            deadline = time.monotonic() + (150 if preview else 75)
             while time.monotonic() < deadline:
                 log = shell("logcat", "-d", "--pid", pid, "-s", "FlowframeEmu:I").stdout.decode(errors="replace")
                 frames = [line for line in log.splitlines() if "gameplay completed=" in line]
-                if frames:
+                if preview and any("gameplay completed=600 " in line for line in frames):
+                    for line in frames:
+                        print(line, flush=True)
+                    break
+                if not preview and frames:
                     print(frames[-1], flush=True)
                     break
                 time.sleep(0.5)
             else:
-                raise RuntimeError(f"Gameplay never reported a completed batch in pid {pid}. "
+                raise RuntimeError(f"Gameplay never reached the requested frame count in pid {pid}. "
                                    f"App log:\n{log[-3000:]}")
             shell("input", "keyevent", "KEYCODE_HOME")
             deadline = time.monotonic() + 15

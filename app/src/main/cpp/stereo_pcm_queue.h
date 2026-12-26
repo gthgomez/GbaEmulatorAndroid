@@ -123,7 +123,25 @@ class StereoPcmQueue {
       limit = static_cast<std::size_t>(std::min(
           static_cast<double>(CapacityFrames), std::ceil(static_cast<double>(wall_frames) * rate)));
     }
-    return dequeue(output, frames, rate, limit);
+    // After an empty callback the video producer can resume one batch
+    // at a time. Draining the first batch immediately leaves no cushion
+    // when the callback and video periods differ. Wait at most one
+    // video period (rounded to a callback) and release even a short tail.
+    // Keep reporting every silent frame via the usual dropout counters.
+    if (refill_ && rate == 1.0f && waited_ < kBatch &&
+        frames <= 2 * kBatch - waited_ && frames + kBatch <= CapacityFrames) {
+      const auto pending = write_pos_.load(std::memory_order_acquire) -
+                           read_pos_.load(std::memory_order_relaxed);
+      if (pending == 0) return {0, 0};
+      if (pending < frames + kBatch) {
+        waited_ += frames;
+        return {0, 0};
+      }
+    }
+    const auto result = dequeue(output, frames, rate, limit);
+    refill_ = result.frames == 0 && rate == 1.0f;
+    waited_ = 0;
+    return result;
   }
 
   // Only the callback can trim old samples, preserving ownership of the read cursor.
@@ -206,6 +224,10 @@ class StereoPcmQueue {
   alignas(64) std::atomic<std::size_t> read_pos_{0};
   float read_phase_ = 0.0f;
   float previous_rate_ = 1.0f;
+  // ceil(280896 guest cycles / 512 cycles per stereo frame).
+  static constexpr std::size_t kBatch = 549;
+  bool refill_ = false;
+  std::size_t waited_ = 0;
   StereoDecimator filter_;
   alignas(64) std::atomic<std::size_t> write_pos_{0};
 };

@@ -149,6 +149,51 @@ void test_sync_antialiasing() {
   }
 }
 
+void test_refill_after_empty_callback() {
+  // Run the video producer and audio callback on a shared sample clock.
+  // Late video batches recur every seven frames. One startup stall must
+  // not become a succession of cuts as the two periods slip past each other.
+  for (const std::size_t block : {64, 128, 192, 274, 512}) {
+    StereoPcmQueue<8192> queue;
+    std::array<std::int16_t, 2 * 549> pcm{};
+    std::array<std::int16_t, 2 * 512> out{};
+    auto read = [&] { return queue.dequeue_for_playback(out.data(), block, 1.0f, false, 2196); };
+    expect(read().frames == 0, "stream runs dry");
+    std::size_t batches = 0, copied = 0;
+    for (std::size_t time = 0; time < 32768 * 10; time += block) {
+      while (batches * 549 + (batches % 7 == 3 ? 200 : 0) <= time) {
+        for (std::size_t i = 0; i < 549; ++i) {
+          pcm[2 * i] = static_cast<std::int16_t>((549 * batches + i) % 30000);
+          pcm[2 * i + 1] = -pcm[2 * i];
+        }
+        expect(queue.enqueue(pcm.data(), 549) == 549, "recovery has no overflow");
+        ++batches;
+      }
+      const auto result = read();
+      if (copied || time >= 549) expect(result.frames == block, "uninterrupted after refill");
+      expect(result.discarded == 0, "normal-speed recovery does not trim");
+      for (std::size_t i = 0; i < result.frames; ++i) {
+        const auto sample = static_cast<std::int16_t>((copied + i) % 30000);
+        expect(out[2 * i] == sample && out[2 * i + 1] == -sample, "refill preserves stereo sequence");
+      }
+      copied += result.frames;
+    }
+    expect(copied + queue.available_frames() == 549 * batches, "all input samples accounted for");
+  }
+
+  StereoPcmQueue<8192> queue;
+  std::array<std::int16_t, 2 * 1200> pcm{};
+  auto play = [&](std::size_t count, float rate = 1.0f) {
+    return queue.dequeue_for_playback(pcm.data(), count, rate, false, 2196).frames;
+  };
+  expect(play(822) == 0 && queue.enqueue(pcm.data(), 512) == 512, "short tail after empty callback");
+  expect(play(822) == 0 && play(822) == 512, "one large callback bounds the wait for a short tail");
+  expect(play(128) == 0 && queue.enqueue(pcm.data(), 512) == 512, "new gap before rate change");
+  expect(play(128, 4.0f) == 128, "Sync fast-forward bypasses refill");
+  expect(play(128) == 0 && queue.enqueue(pcm.data(), 512) == 512, "empty before long request");
+  expect(play(1200) == 512, "callbacks longer than two video frames never wait");
+}
+
 void test_dropout_edges() {
   StereoDropouts gaps;
   std::array<std::int16_t, 2 * 64> out{};
@@ -254,6 +299,7 @@ int main() {
   test_accelerated_starvation();
   test_fractional_rate_and_latency_limit();
   test_sync_antialiasing();
+  test_refill_after_empty_callback();
   test_dropout_edges();
   test_concurrent_stereo_order();
   test_callback_starvation();
