@@ -149,6 +149,7 @@ internal class GameplayLoop(
                         val present = meter.presentation.snapshot(System.nanoTime())
                         val sound = audio.metrics
                         Log.i(LOG_TAG, "gameplay completed=$completed fresh=$fresh posted=${present.posted} " +
+                            "reused=${present.reused} skipped=${present.skipped} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
                             "guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
                             "discardedWallNanos=$discardedNanos audio=$sound unavailableAudioFrames=${audio.framesWithoutStream}")

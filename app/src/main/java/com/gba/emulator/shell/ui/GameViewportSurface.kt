@@ -79,25 +79,46 @@ class GameViewportSurfaceController {
     }
 
     suspend fun presentFrames() {
+        // Owned only by the presenter. Rotate the last posted buffer back
+        // into the producer pool when a new image replaces it.
+        val displayed = PostedPixels()
         for (frame in frames) {
+            var recycle = frame.pixels
             try {
                 if (frame.generation != gate.generation) {
                     frame.meter.skip()
                     continue
                 }
                 val binding = gate.binding
+                val integer = integerScale
+                val lcd = lcdFilter
                 val result = try {
                     if (binding == null) PresentResult.NoHolder
-                    else presentOnSurface(prepareBitmap(frame.pixels), frame.generation, binding)
+                    else {
+                        // Binding, size changes and timeline resets clear gate.presented.
+                        if (frame.input == null && gate.presented.value == frame.generation &&
+                            displayed.matches(frame.pixels, frame.meter, integer, lcd, System.nanoTime()) &&
+                            binding.holder.surface?.isValid == true) {
+                            frame.meter.reuse()
+                            continue
+                        }
+                        presentOnSurface(prepareBitmap(frame.pixels), frame.generation, binding, integer, lcd)
+                    }
                 } catch (_: IllegalStateException) {
                     PresentResult.LockFailed
                 } catch (_: IllegalArgumentException) {
                     PresentResult.LockFailed
                 }
-                frame.meter.record(result, System.nanoTime(), frame.input, lastLockCanvasNanos, lastPresentNanos)
-                if (result == PresentResult.Posted && binding != null) gate.post(binding, frame.generation)
+                val now = System.nanoTime()
+                frame.meter.record(result, now, frame.input, lastLockCanvasNanos, lastPresentNanos)
+                if (result == PresentResult.Posted && binding != null) {
+                    recycle = displayed.replace(frame.pixels, frame.meter, integer, lcd, now)
+                    gate.post(binding, frame.generation)
+                } else {
+                    displayed.invalidate()
+                }
             } finally {
-                free.add(frame.pixels)
+                free.add(recycle)
             }
         }
     }
@@ -160,9 +181,12 @@ class GameViewportSurfaceController {
 
     /** Same draw path for a locked Surface buffer and the offline Canvas probe.
      * Call on the presentation thread only. The paint and scratch coordinates are reused. */
-    internal fun drawFrame(canvas: Canvas, frameBitmap: Bitmap, viewWidth: Int, viewHeight: Int) {
+    internal fun drawFrame(
+        canvas: Canvas, frameBitmap: Bitmap, viewWidth: Int, viewHeight: Int,
+        integer: Boolean = integerScale, lcd: Boolean = lcdFilter,
+    ) {
         if (viewWidth <= 0 || viewHeight <= 0) return
-        val scale = viewportScale(viewWidth, viewHeight, integerScale)
+        val scale = viewportScale(viewWidth, viewHeight, integer)
         // Truncating can discard a full column even when the width sets the scale.
         val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).roundToInt().coerceIn(1, viewWidth)
         val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).roundToInt().coerceIn(1, viewHeight)
@@ -172,7 +196,7 @@ class GameViewportSurfaceController {
         // Clear letterboxes on every acquired buffer, including after resize.
         if (drawnWidth != viewWidth || drawnHeight != viewHeight) canvas.drawColor(Color.BLACK)
         canvas.drawBitmap(frameBitmap, srcRect, dstRect, paint)
-        if (lcdFilter && scale >= 2f) {
+        if (lcd && scale >= 2f) {
             if (lcdBounds != dstRect) {
                 lcdBounds.set(dstRect)
                 val lines = GbaRuntimeBridge.SCREEN_HEIGHT
@@ -203,6 +227,8 @@ class GameViewportSurfaceController {
         frameBitmap: Bitmap,
         generation: Int,
         binding: PresentationGate.Binding<SurfaceHolder>,
+        integer: Boolean,
+        lcd: Boolean,
     ): PresentResult {
         lastPresentNanos = 0L
         lastLockCanvasNanos = 0L
@@ -232,7 +258,7 @@ class GameViewportSurfaceController {
                 canvas.drawColor(Color.BLACK)
                 return PresentResult.InvalidDimensions
             }
-            drawFrame(canvas, frameBitmap, viewWidth, viewHeight)
+            drawFrame(canvas, frameBitmap, viewWidth, viewHeight, integer, lcd)
         } finally {
             holder.unlockCanvasAndPost(canvas)
             lastPresentNanos = System.nanoTime() - presentStartNanos
@@ -260,6 +286,32 @@ fun GameViewportSurface(
     )
 }
 
+
+/** Only a successful Canvas post supplies a reference image. An exact
+ * comparison avoids collisions. Reuse never extends the refresh deadline. */
+internal class PostedPixels {
+    private var pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
+    private var session: PresentationMeter? = null
+    private var lastPost = 0L
+    private var integer = false
+    private var lcd = false
+
+    fun matches(next: ShortArray, meter: PresentationMeter, scale: Boolean, filter: Boolean, now: Long) =
+        session === meter && now - lastPost in 0L until 25_000_000L &&
+            scale == integer && filter == lcd && pixels.contentEquals(next)
+
+    fun replace(next: ShortArray, meter: PresentationMeter, scale: Boolean, filter: Boolean, now: Long): ShortArray {
+        val recycle = pixels
+        pixels = next
+        session = meter
+        integer = scale
+        lcd = filter
+        lastPost = now
+        return recycle
+    }
+
+    fun invalidate() { session = null }
+}
 
 // Exclusive destination boundary using nearest-neighbour pixel centres.
 // Exact half-pixel ties belong to the following source row.
