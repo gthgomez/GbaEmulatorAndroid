@@ -38,10 +38,27 @@ def cartridge(tag):
         struct.pack_into("<II", rom, literal, address, value)
         offset = literal - (len(code) * 4 + 8)
         code.extend([0xE59F2000 | offset, 0xE59F3000 | offset, store])
+    # Boot 1 holds a static picture. On the second launch the verified
+    # battery marker selects a moving Mode 3 test. Keep the same sound workload.
+    code.append(0xE3510062)  # cmp r1, #0x62
+    code.append(0x0A000000 | ((0x140 - len(code) * 4 - 8) // 4))  # beq moving
     # The locked scheduler advances after an ARM branch to its own address.
     # A NOP and a branch back to it keep both revisions inside the wait loop.
     code.extend([0xE1A00000, 0xEAFFFFFD])
     struct.pack_into(f"<{len(code)}I", rom, 0, *code)
+    # Change a dim, eight-row strip once per VBlank. This forces the full
+    # presentation path without rapidly flashing the entire screen.
+    moving = [
+        0xE59F2038,                          # ldr r2, [pc, #56] (VCOUNT)
+        0xE1D250B0, 0xE35500A0, 0x1AFFFFFC,  # wait for line 160
+        0xE3A06406, 0xE3A07D1E,              # r6 = VRAM, r7 = 1920
+        0xE2844001, 0xE204400F,              # next red value
+        0xE0C640B2, 0xE2577001, 0x1AFFFFFC,  # strh and advance, until done
+        0xE1D250B0, 0xE35500A0, 0x0AFFFFFC,  # wait until past line 160
+        0xEAFFFFF1,                          # back to line wait
+    ]
+    struct.pack_into(f"<{len(moving)}I", rom, 0x140, *moving)
+    struct.pack_into("<I", rom, 0x180, 0x04000006)
     rom[0xA0:0xAA] = b"DEATHPROBE"
     rom[0xAC:0xB3] = b"QAP101\x96"
     rom[0xBD] = (-0x19 - sum(rom[0xA0:0xBD])) & 0xFF

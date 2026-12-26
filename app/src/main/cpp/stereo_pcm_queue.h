@@ -77,6 +77,8 @@ class StereoPcmQueue {
   struct ReadResult {
     std::size_t frames;
     std::size_t discarded;
+    // Missing output before the first recovered PCM, excluded from frames.
+    std::size_t prefix = 0;
   };
 
   // Called by the producer or while producer calls are serialized externally.
@@ -125,20 +127,38 @@ class StereoPcmQueue {
     }
     // After an empty callback the video producer can resume one batch
     // at a time. Draining the first batch immediately leaves no cushion
-    // when the callback and video periods differ. Wait at most one
-    // video period (rounded to a callback) and release even a short tail.
-    // Keep reporting every silent frame via the usual dropout counters.
+    // when the callback and video periods differ. Release short tails
+    // after one video period rounded to a callback. With a sustained
+    // producer and larger callbacks, allow up to two periods in total.
+    // Every silent frame still counts towards the dropout metrics.
     if (refill_ && rate == 1.0f && waited_ < kBatch &&
         frames <= 2 * kBatch - waited_ && frames + kBatch <= CapacityFrames) {
       const auto pending = write_pos_.load(std::memory_order_acquire) -
                            read_pos_.load(std::memory_order_relaxed);
       if (pending == 0) return {0, 0};
-      if (pending < frames + kBatch) {
+      if (pending <= frames + kBatch) {
         waited_ += frames;
         return {0, 0};
       }
     }
-    const auto result = dequeue(output, frames, rate, limit);
+    std::size_t prefix = 0;
+    if (refill_ && rate == 1.0f && frames >= kBatch && frames < 2 * kBatch &&
+        waited_ >= kBatch && waited_ < 2 * kBatch) {
+      const auto pending = write_pos_.load(std::memory_order_acquire) -
+                           read_pos_.load(std::memory_order_relaxed);
+      // More than a single batch arrived, but consuming a full callback
+      // now leaves less than one batch in reserve. Resume mid-callback
+      // instead of holding back another entire device block.
+      if (pending > kBatch && pending <= frames + kBatch) {
+        prefix = 2 * kBatch - waited_;
+        if (prefix == frames) {
+          waited_ += frames;
+          return {0, 0};
+        }
+      }
+    }
+    auto result = dequeue(output + prefix * kChannels, frames - prefix, rate, limit);
+    result.prefix = prefix;
     refill_ = result.frames == 0 && rate == 1.0f;
     waited_ = 0;
     return result;
@@ -240,7 +260,15 @@ struct StereoDropouts {
 
   // Smooth the edges of real PCM at an underrun, while keeping all missing
   // samples silent. Carry recovery across callbacks smaller than 1 ms.
-  void finish_callback(std::int16_t* stereo, std::size_t produced, std::size_t requested) {
+  void finish_callback(std::int16_t* stereo, std::size_t produced, std::size_t requested,
+                       std::size_t prefix = 0) {
+    if (prefix > 0) {
+      std::memset(stereo, 0, prefix * 2 * sizeof(*stereo));
+      frames.fetch_add(static_cast<std::uint32_t>(prefix), std::memory_order_relaxed);
+      if (prefix + produced == requested) callbacks.fetch_add(1, std::memory_order_relaxed);
+      stereo += 2 * prefix;
+      requested -= prefix;
+    }
     constexpr std::size_t kRamp = 32;
     const auto ramp_in = std::min(recovery_, produced);
     for (std::size_t i = 0; i < ramp_in; ++i) {
@@ -270,4 +298,21 @@ struct StereoDropouts {
     pair[1] = static_cast<std::int16_t>(pair[1] * gain / 32);
   }
   std::size_t recovery_ = 0;
+};
+
+// Observe final output, including pre-roll, underruns and guest silence.
+// The callback is the only writer. Stop-time diagnostics read atomically.
+struct StereoStartup {
+  std::atomic<std::uint64_t> silent_frames{0};
+  std::atomic<bool> signal_seen{false};
+
+  bool observe(const std::int16_t* stereo, std::size_t frames) {
+    if (signal_seen.load(std::memory_order_relaxed)) return false;
+    std::size_t i = 0;
+    while (i < frames && stereo[i * 2] == 0 && stereo[i * 2 + 1] == 0) ++i;
+    silent_frames.fetch_add(i, std::memory_order_relaxed);
+    if (i == frames) return false;
+    signal_seen.store(true, std::memory_order_relaxed);
+    return true;
+  }
 };

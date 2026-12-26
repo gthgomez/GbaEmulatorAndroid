@@ -1,8 +1,11 @@
 # Rewind verification
 
 The Android app samples elapsed time with `System.nanoTime`. Rewind starts off
-and accepts games up to 2 MiB when the engine supports their save states. Each
-session can retain up to 12 points and 8 MiB of encoded snapshots. A capture
+and requires engine support for the game's save states. Engines with
+`RewindHistory` share the immutable cartridge for all supported sizes through
+32 MiB. They check exact shared ownership, save protocol and the mutable machine
+hash before loading. Older engines retain the 2 MiB cartridge limit and use
+encoded snapshots. Each session retains up to 12 points and 8 MiB of payload. A capture
 taking more than 20 ms, an oversized point or a failed capture clears history
 and turns rewind off. The limit applies to retained snapshots. The native
 encoder and temporary arrays can use additional memory during capture.
@@ -31,5 +34,6 @@ checks the 120-frame boundary, compares restored snapshots before another
 frame runs, branches from an older point and verifies the original progress
 remains recoverable after a pause. It also checks that a competing save
 prevents stale restore without consuming a point, switching games clears
-history, and an oversized game cannot enable rewind. Only temporary test
+history, and 16 and 32 MiB synthetic Flash cartridges rewind and resume on
+engines with shared history. Older engines check the 2 MiB limit instead. Only temporary test
 files are used. The host library excludes Oboe and Android rendering.

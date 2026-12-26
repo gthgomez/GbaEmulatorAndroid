@@ -149,37 +149,100 @@ void test_sync_antialiasing() {
   }
 }
 
-void test_refill_after_empty_callback() {
+void test_cold_producer() {
+  // Model a cold first step taking 12 device periods. Compare the two
+  // stream start points with the same producer and pre-roll. Silence
+  // before stream start is wall time, not output or lost queue data.
+  constexpr std::size_t block = 192, cold = 12 * block, preroll = 2 * 549;
+  for (const auto start : {std::size_t{0}, cold}) {
+    StereoPcmQueue<8192> queue;
+    StereoStartup startup;
+    StereoDropouts gaps;
+    std::array<std::int16_t, 2 * preroll> pcm{};
+    std::array<std::int16_t, 2 * block> out{};
+    expect(queue.enqueue(pcm.data(), preroll) == preroll, "initial silence");
+    for (std::size_t i = 1; i < pcm.size(); i += 2) pcm[i] = -8192;
+    std::size_t first_callback = 0;
+    for (auto t = start; t + block <= cold + 2 * preroll; t += block) {
+      if (t == cold || t == cold + 5 * block) {
+        expect(queue.enqueue(pcm.data(), preroll) == preroll, "producer supplied PCM");
+      }
+      const auto read = queue.dequeue_for_playback(out.data(), block, 1, false, 2196);
+      gaps.finish_callback(out.data(), read.frames, block, read.prefix);
+      if (startup.observe(out.data(), block)) first_callback = t;
+    }
+    expect(startup.signal_seen, "right-only signal detected");
+    if (start == 0) {
+      expect(gaps.callbacks == 7 && gaps.frames == cold - preroll &&
+                 startup.silent_frames == cold && first_callback == cold,
+             "early start exposes producer delay as partial and full gaps");
+    } else {
+      expect(gaps.callbacks == 0 && gaps.frames == 0 && startup.silent_frames == preroll &&
+                 first_callback == cold + preroll / block * block,
+             "starting with PCM ready preserves pre-roll without cold gaps");
+    }
+  }
+}
+
+void check_refill_clock(std::size_t cycles_per_batch) {
+  const auto clock = [=](std::size_t batch) { return batch * cycles_per_batch / 512; };
   // Run the video producer and audio callback on a shared sample clock.
   // Late video batches recur every seven frames. One startup stall must
   // not become a succession of cuts as the two periods slip past each other.
-  for (const std::size_t block : {64, 128, 192, 274, 512}) {
+  for (const std::size_t block : {64, 128, 192, 274, 512, 548, 549, 550, 600, 768, 822}) {
     StereoPcmQueue<8192> queue;
     std::array<std::int16_t, 2 * 549> pcm{};
-    std::array<std::int16_t, 2 * 512> out{};
+    std::array<std::int16_t, 2 * 822> out{};
+    StereoDropouts gaps;
     auto read = [&] { return queue.dequeue_for_playback(out.data(), block, 1.0f, false, 2196); };
     expect(read().frames == 0, "stream runs dry");
+    gaps.finish_callback(out.data(), 0, block);
     std::size_t batches = 0, copied = 0;
     for (std::size_t time = 0; time < 32768 * 10; time += block) {
-      while (batches * 549 + (batches % 7 == 3 ? 200 : 0) <= time) {
-        for (std::size_t i = 0; i < 549; ++i) {
-          pcm[2 * i] = static_cast<std::int16_t>((549 * batches + i) % 30000);
+      while (clock(batches) + (batches % 7 == 3 ? 200 : 0) <= time) {
+        const auto count = clock(batches + 1) - clock(batches);
+        for (std::size_t i = 0; i < count; ++i) {
+          pcm[2 * i] = static_cast<std::int16_t>((clock(batches) + i) % 30000);
           pcm[2 * i + 1] = -pcm[2 * i];
         }
-        expect(queue.enqueue(pcm.data(), 549) == 549, "recovery has no overflow");
+        expect(queue.enqueue(pcm.data(), count) == count, "recovery has no overflow");
         ++batches;
       }
       const auto result = read();
-      if (copied || time >= 549) expect(result.frames == block, "uninterrupted after refill");
+      if (result.frames || copied || time >= (block < 549 ? 549u : 1098u)) {
+        expect(result.frames + result.prefix == block, "no missing tail after refill");
+      }
+      if (copied) expect(result.prefix == 0, "uninterrupted after refill");
+      if (!copied && result.frames) {
+        expect(time + result.prefix <= 1098, "recovery wait bounded by two video periods");
+      }
       expect(result.discarded == 0, "normal-speed recovery does not trim");
       for (std::size_t i = 0; i < result.frames; ++i) {
         const auto sample = static_cast<std::int16_t>((copied + i) % 30000);
-        expect(out[2 * i] == sample && out[2 * i + 1] == -sample, "refill preserves stereo sequence");
+        const auto offset = 2 * (i + result.prefix);
+        expect(out[offset] == sample && out[offset + 1] == -sample, "refill preserves stereo sequence");
+      }
+      gaps.finish_callback(out.data(), result.frames, block, result.prefix);
+      expect(std::all_of(out.begin(), out.begin() + 2 * result.prefix,
+                         [](auto x) { return x == 0; }), "missing prefix is silent");
+      if (result.prefix) {
+        const auto index = std::min<std::size_t>(15, result.frames - 1);
+        const int expected = static_cast<int>(index * (index + 1) / 32);
+        const auto offset = 2 * (result.prefix + index);
+        expect(out[offset] == expected && out[offset + 1] == -expected,
+               "mid-block recovery ramps up at the first real sample");
+        expect(gaps.callbacks == 3, "partial recovery counts exactly one additional gap");
       }
       copied += result.frames;
+      expect(gaps.frames == time + 2 * block - copied, "all silent frames reported");
     }
-    expect(copied + queue.available_frames() == 549 * batches, "all input samples accounted for");
+    expect(copied + queue.available_frames() == clock(batches), "all input samples accounted for");
   }
+}
+
+void test_refill_after_empty_callback() {
+  check_refill_clock(549 * 512);  // Fixed upper-bound batch.
+  check_refill_clock(280896);     // Real alternating 548/549 output clock.
 
   StereoPcmQueue<8192> queue;
   std::array<std::int16_t, 2 * 1200> pcm{};
@@ -299,6 +362,7 @@ int main() {
   test_accelerated_starvation();
   test_fractional_rate_and_latency_limit();
   test_sync_antialiasing();
+  test_cold_producer();
   test_refill_after_empty_callback();
   test_dropout_edges();
   test_concurrent_stereo_order();

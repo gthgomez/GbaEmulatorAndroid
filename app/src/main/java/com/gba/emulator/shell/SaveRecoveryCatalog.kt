@@ -104,6 +104,9 @@ internal class SaveRecoveryCatalog(filesDir: File) {
             return
         }
         writeAtomic(record, data)
+        if (Files.size(record) != data.size.toLong() || !Files.readAllBytes(record).contentEquals(data)) {
+            throw java.io.IOException("Could not verify the pre-restore cartridge backup")
+        }
     }
 
     fun list(romSha256: String): List<Copy> {

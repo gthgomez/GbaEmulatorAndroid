@@ -14,7 +14,8 @@ object RomValidator {
         data class TooLarge(val limitMiB: Int) :
             ValidationError("ROM exceeds ${limitMiB} MiB limit")
 
-        data object OddSize : ValidationError("ROM size must be a multiple of 2 bytes")
+        data object OddSize : ValidationError("ROM size must be a multiple of 2 bytes. Select the extracted .gba file.")
+        data object Archive : ValidationError("Compressed archives are unsupported. Extract the .gba file and open it directly.")
         data object InvalidHeader : ValidationError("Invalid GBA cartridge header (expected 0x96 at 0xB2)")
         data object BadComplement : ValidationError("GBA header complement check failed")
     }
@@ -42,6 +43,13 @@ object RomValidator {
             return Result.failure(
                 IllegalArgumentException(ValidationError.TooLarge(maxBytes / (1024 * 1024)).message),
             )
+        }
+        // Identify common wrappers by their binary signatures. A stored ZIP
+        // member can otherwise place plausible header bytes at GBA offsets.
+        if (bytes.matchesAt(0, "PK\u0003\u0004") || bytes.matchesAt(0, "PK\u0005\u0006") ||
+            bytes.matchesAt(0, "7z\u00bc\u00af\u0027\u001c") ||
+            bytes.matchesAt(0, "Rar!\u001a\u0007") || bytes.matchesAt(0, "\u001f\u008b\u0008")) {
+            return Result.failure(IllegalArgumentException(ValidationError.Archive.message))
         }
         if ((bytes.size and 0x1) != 0) {
             return Result.failure(IllegalArgumentException(ValidationError.OddSize.message))
@@ -102,7 +110,7 @@ object RomValidator {
     private fun ByteArray.matchesAt(offset: Int, marker: String): Boolean {
         if (size - offset < marker.length) return false
         for (i in marker.indices) {
-            if (this[offset + i].toInt() != marker[i].code) return false
+            if ((this[offset + i].toInt() and 0xff) != marker[i].code) return false
         }
         return true
     }

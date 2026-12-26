@@ -10,6 +10,35 @@ import org.junit.Test
 import java.io.IOException
 
 class RewindHistoryTest {
+    @Test fun nativePointsClearOnTimeoutFailureAndDisableButSurviveRejectedRestore() {
+        var now = 0L
+        var clears = 0
+        val history = RewindHistory({ clears++ }, { now })
+        fun capture(count: Int, elapsed: Long = 1) {
+            repeat(120) { history.stepNative { now += elapsed; count } }
+        }
+        history.configure(true)
+        capture(1)
+        capture(2)
+        assertThrows(IOException::class.java) { history.restoreNative(2) { throw IOException() } }
+        assertEquals(2, history.count)
+        history.restoreNative(1) {}
+        assertEquals(1, history.count)
+        capture(2, 20_000_001L)
+        assertFalse(history.enabled)
+        assertEquals(0, history.count)
+        assertEquals(1, clears)
+        history.configure(true)
+        capture(1)
+        capture(0)
+        assertFalse(history.enabled)
+        assertEquals(2, clears)
+        history.configure(true)
+        capture(1)
+        history.configure(false)
+        assertEquals(3, clears)
+    }
+
     @Test fun cadenceRestartsOnBranchButNotOnRejectedRestore() {
         val history = RewindHistory { 0L }
         fun noCapture(frames: Int) = repeat(frames) {

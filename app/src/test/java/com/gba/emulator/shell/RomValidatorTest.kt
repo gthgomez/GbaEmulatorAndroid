@@ -6,6 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RomValidatorTest {
+    @Test fun compressedWrappersAreRejectedEvenWithPlausibleHeaderBytes() {
+        for (marker in listOf("PK\u0003\u0004", "PK\u0005\u0006", "Rar!\u001a\u0007",
+            "7z\u00bc\u00af\u0027\u001c", "\u001f\u008b\u0008")) {
+            val image = SyntheticRom.buildPersistenceTestRom()
+            marker.toByteArray(Charsets.ISO_8859_1).copyInto(image)
+            assertTrue(RomValidator.complementValid(image))
+            assertEquals(RomValidator.ValidationError.Archive.message,
+                RomValidator.validate(image).exceptionOrNull()?.message)
+        }
+    }
+
     @Test
     fun complementValid_acceptsSyntheticPersistenceHeader() {
         val rom = SyntheticRom.buildPersistenceTestRomWithValidHeader()

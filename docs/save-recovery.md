@@ -31,6 +31,6 @@ Recovery checks the game, engine, slot and both file versions again. It tests th
 
 ### Compatibility and limits
 
-Snapshots are specific to the engine revision. After an engine update, continue from your cartridge save. Automatic checkpoints and slots from another engine are kept separate. The original locked engine cannot restore 128 KiB Flash snapshots, so use cartridge saves for these games. Rewind is opt-in per session for games up to 2 MiB. It captures every 120 completed frames with an 8 MiB limit and at most 12 points. Slow capture disables rewind. Going back discards subsequent points.
+Snapshots are specific to the engine revision. After an engine update, continue from your cartridge save. Automatic checkpoints and slots from another engine are kept separate. The original locked engine cannot restore 128 KiB Flash snapshots, so use cartridge saves for these games. Rewind is opt-in per session. Engines that share the cartridge across rewind points support games up to 32 MiB. Older engines retain a 2 MiB limit. It captures every 120 completed frames with an 8 MiB limit and at most 12 points. Slow capture disables rewind. Going back discards subsequent points.
 
 Keep all exports private. New app snapshot documents omit the embedded game file, but game memory and private progress remain. Older native state documents can contain the entire game. Import those only from your own trusted storage. Never attach game files, backups or snapshots to public issues.

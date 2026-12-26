@@ -96,9 +96,7 @@ internal class GameplayLoop(
                     lastControls = current
                 }
                 val wantAudio = !maximum && current.audioMode != AudioPlaybackMode.Mute
-                if (!output.update(wantAudio, now)) {
-                    Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
-                }
+                if (!wantAudio) output.update(false, now)
 
                 val count = speed.stepsForWallSlots(wake.slotsDue)
                 val honored = if (maximum) 1 else minOf(wake.slotsDue,
@@ -118,6 +116,11 @@ internal class GameplayLoop(
                     meter.complete(stepped, stepped - stepStarted)
                     val silentFrames = silence.advance(frame.schedulerCyclesDelta)
                     if (wantAudio) {
+                        // A cold first step can outlast the pre-roll. Open only once
+                        // the first batch is ready, including when unmuting a stream.
+                        if (index == 0 && !output.update(true, stepped)) {
+                            Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
+                        }
                         if (result.audioBatchSize > 0) audio.enqueueBatch(pcm, result.audioBatchSize)
                         else if (frame.audioUnderruns == 0) {
                             // Master-off and forced blank are legitimate silence. Keep device time moving.

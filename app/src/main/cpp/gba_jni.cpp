@@ -9,12 +9,17 @@
 #include "gba/core/android_runtime.hpp"
 #include "gba/core/apu.hpp"
 #include "gba/core/save_state_codec.hpp"
+#if __has_include("gba/core/rewind_history.hpp")
+#include "gba/core/rewind_history.hpp"
+#define GBA_SHARED_REWIND 1
+#endif
 
 #include "gba/core/memory_bus.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <new>
 #include <string>
 #include <utility>
@@ -100,8 +105,19 @@ jint save_type_to_java(gba::core::GamePakSaveType type) {
   return 0;
 }
 
+struct RuntimeHandle {
+  std::unique_ptr<gba::core::AndroidRuntime> runtime = std::make_unique<gba::core::AndroidRuntime>();
+#ifdef GBA_SHARED_REWIND
+  gba::core::RewindHistory history;
+#endif
+};
+
+RuntimeHandle* as_handle(jlong handle) {
+  return reinterpret_cast<RuntimeHandle*>(handle);
+}
+
 gba::core::AndroidRuntime* as_runtime(jlong handle) {
-  return reinterpret_cast<gba::core::AndroidRuntime*>(handle);
+  return handle ? as_handle(handle)->runtime.get() : nullptr;
 }
 
 constexpr std::uint16_t to_rgb565(std::uint16_t gba_color) {
@@ -205,7 +221,7 @@ Java_com_gba_emulator_shell_GbaCoreBridge_nativeStateHash(JNIEnv*, jclass, jlong
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeCreate(JNIEnv*, jclass) {
   try {
-    return reinterpret_cast<jlong>(new gba::core::AndroidRuntime());
+    return reinterpret_cast<jlong>(new RuntimeHandle());
   } catch (const std::bad_alloc&) {
     return 0;
   }
@@ -213,7 +229,70 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeCreate(JNIEnv*, jclass) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeDestroy(JNIEnv*, jclass, jlong handle) {
-  delete as_runtime(handle);
+  delete as_handle(handle);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSupportsSharedRewind(JNIEnv*, jclass) {
+#ifdef GBA_SHARED_REWIND
+  return JNI_TRUE;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeClearRewind(JNIEnv*, jclass, jlong handle) {
+#ifdef GBA_SHARED_REWIND
+  if (handle) as_handle(handle)->history.clear();
+#else
+  (void)handle;
+#endif
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeCaptureRewind(JNIEnv*, jclass, jlong handle) {
+#ifdef GBA_SHARED_REWIND
+  auto* owner = as_handle(handle);
+  try {
+    if (owner && owner->history.capture(owner->runtime->session())) {
+      return static_cast<jint>(owner->history.count());
+    }
+  } catch (const std::exception&) {
+    // Optional history allocation failed. The live machine is unchanged.
+  }
+#else
+  (void)handle;
+#endif
+  return 0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeRestoreRewind(JNIEnv*, jclass, jlong handle,
+                                                               jint steps) {
+#ifdef GBA_SHARED_REWIND
+  auto* owner = as_handle(handle);
+  try {
+    if (!owner || steps <= 0 || static_cast<std::size_t>(steps) > owner->history.count()) {
+      return JNI_FALSE;
+    }
+    // Restoring vectors can allocate. Only publish the replacement runtime
+    // after validation and all copies succeed. Keep the shared ROM identity.
+    auto candidate = std::make_unique<gba::core::AndroidRuntime>();
+    auto state = std::make_unique<gba::core::CoreSessionState>();
+    owner->runtime->session().save_state_into(*state);
+    candidate->session().load_state(*state);
+    if (!owner->history.restore(candidate->session(), steps)) return JNI_FALSE;
+    owner->runtime.swap(candidate);
+    return JNI_TRUE;
+  } catch (const std::exception&) {
+    return JNI_FALSE;
+  }
+#else
+  (void)handle;
+  (void)steps;
+  return JNI_FALSE;
+#endif
 }
 
 extern "C" JNIEXPORT jint JNICALL
