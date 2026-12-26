@@ -123,6 +123,85 @@ class NativeRuntimeTest {
         assertEquals(first, boot(clock, 0))
     }
 
+    private fun verifySmallEeprom(store: CartridgeSaveStore) {
+        val bytes = SyntheticRom.buildPersistenceTestRom()
+        "EEPROM_V124".encodeToByteArray().copyInto(bytes, 0xC0)
+        val rom = RomLoader.LoadedRom(bytes, "small.gba", "PERSISTTEST", bytes.size,
+            RomValidator.validate(bytes).getOrThrow())
+        val session = EmulatorSession(store)
+        try {
+            assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(rom))
+            assertEquals(CartridgeMetadata.SaveType.Eeprom8k, session.getCartridgeMetadata()?.saveType)
+            val raw = ByteArray(512) { it.toByte() }
+            val previous = checkNotNull(session.exportCartridgeSaveFile()).bytes
+            assertThrows(IOException::class.java) { session.importCartridgeSaveFile(raw, true) }
+            assertThrows(IOException::class.java) { session.importCartridgeSaveFile(raw, true, "0".repeat(64), true) }
+            if (!GbaRuntimeBridge.nativeSupportsNarrowEeprom()) {
+                assertThrows(IOException::class.java) { session.importCartridgeSaveFile(raw, true, rom.sha256, true) }
+                assertArrayEquals(previous, checkNotNull(session.exportCartridgeSaveFile()).bytes)
+                return
+            }
+            assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok,
+                session.importCartridgeSaveFile(raw, true, rom.sha256, true))
+            val identity = CartridgeSaveIdentity(rom.sha256, CartridgeMetadata.SaveType.Eeprom8k)
+            val padded = ByteArray(8192) { -1 }.also { raw.copyInto(it) }
+            assertArrayEquals(padded, store.read(identity))
+            padded[padded.lastIndex] = 0
+            assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok, session.importCartridgeSaveFile(padded, true))
+            assertThrows(IOException::class.java) { session.importCartridgeSaveFile(raw, true, rom.sha256, true) }
+            assertArrayEquals(padded, store.read(identity))
+        } finally {
+            session.destroy().getOrThrow()
+        }
+    }
+
+    private fun verifyFlashEditions(store: CartridgeSaveStore) {
+        // Identical header, filename and save protocol. Only the final byte differs.
+        fun edition(value: Byte): RomLoader.LoadedRom {
+            val bytes = SyntheticRom.buildPersistenceTestRom()
+            "FLASH1M_V103 SIIRTC_V001".encodeToByteArray().copyInto(bytes, 0xC0)
+            bytes[bytes.lastIndex] = value
+            return RomLoader.LoadedRom(bytes, "same.gba", "PERSISTTEST", bytes.size,
+                RomValidator.validate(bytes).getOrThrow())
+        }
+        val first = edition(1)
+        val second = edition(2)
+        val saved = mutableListOf<ByteArray>()
+        val games = listOf(first, second)
+        val session = EmulatorSession(store)
+        try {
+            games.forEachIndexed { index, rom ->
+                assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(rom))
+                assertEquals(CartridgeMetadata.SaveType.Flash128k, session.getCartridgeMetadata()?.saveType)
+                val payload = ByteArray(128 * 1024) { (it + index).toByte() }
+                val identity = CartridgeSaveIdentity(rom.sha256, CartridgeMetadata.SaveType.Flash128k)
+                val backup = CartridgeSaveFile.encode(identity, payload)
+                assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok,
+                    session.importCartridgeSaveFile(backup, legacyRaw = false, expectedRomSha256 = rom.sha256))
+                saved.add(backup)
+                if (session.snapshotsAvailable()) {
+                    val state = checkNotNull(session.encodeSaveState()).bytes
+                    assertEquals(GbaRuntimeBridge.SaveStateDecodeStatus.Ok, session.loadSaveState(state))
+                } else {
+                    assertNull(session.encodeSaveState())
+                }
+            }
+            assertThrows(IOException::class.java) { session.importCartridgeSaveFile(saved[0], legacyRaw = false) }
+            assertArrayEquals(saved[1], session.exportCartridgeSaveFile()!!.bytes)
+        } finally {
+            session.destroy().getOrThrow()
+        }
+        val cold = EmulatorSession(store)
+        try {
+            games.forEachIndexed { index, rom ->
+                assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, cold.loadRom(rom))
+                assertArrayEquals(saved[index], cold.exportCartridgeSaveFile()!!.bytes)
+            }
+        } finally {
+            cold.destroy().getOrThrow()
+        }
+    }
+
     @Test
     fun cartridgeSurvivesReloadSwitchAndNewNativeSession() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -139,6 +218,8 @@ class NativeRuntimeTest {
         val session = EmulatorSession(store)
         val reopened = EmulatorSession(store)
         try {
+            verifyFlashEditions(store)
+            verifySmallEeprom(store)
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.loadRom(first))
             assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, session.reloadLastRom())
             assertEquals(GbaRuntimeBridge.PersistenceStatus.Ok, session.importCartridgeSaveFile(save, legacyRaw = true))
@@ -213,6 +294,22 @@ class NativeRuntimeTest {
                 val checkpoint = slot.resolveSibling("Resume")
                 val beforePause = checkpoint.readBytes()
                 assertEquals(first.sha256, cold.pendingCheckpoint())
+                // A delayed debug load loses to a user selection. A fresh debug launch
+                // may cold-boot this same cartridge without touching its resume slot.
+                assertFalse(cold.loadDebugProbe(other))
+                assertEquals(first.sha256, cold.loadedRom?.sha256)
+                val probe = EmulatorSession(store)
+                try {
+                    assertTrue(probe.loadDebugProbe(first))
+                    val video = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
+                    val samples = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
+                    repeat(2) { assertTrue(probe.stepGameplayFrame(video, samples)!!.frame.frameComplete) }
+                    probe.notifyEmulationPaused().getOrThrow()
+                    assertArrayEquals(beforePause, checkpoint.readBytes())
+                    assertArrayEquals(encoded, probe.exportCartridgeSaveFile()!!.bytes)
+                } finally {
+                    probe.destroy().getOrThrow()
+                }
                 cold.notifyEmulationPaused().getOrThrow()
                 assertArrayEquals(beforePause, checkpoint.readBytes())
                 assertThrows(IOException::class.java) { cold.resumeCheckpoint(other.sha256) }

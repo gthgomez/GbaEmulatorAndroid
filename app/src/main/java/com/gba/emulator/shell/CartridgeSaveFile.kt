@@ -24,6 +24,19 @@ internal data class CartridgeSaveIdentity(
         require(romSha256.matches(Regex("[0-9a-f]{64}")))
     }
 
+    // A six-bit EEPROM dump can occupy the first 64 blocks of an 8 KiB
+    // backing store. Never discard a single programmed block beyond them.
+    fun expandSmallEeprom(raw: ByteArray, current: ByteArray, supported: Boolean): ByteArray {
+        if (!supported || type != CartridgeMetadata.SaveType.Eeprom8k || raw.size != 512) {
+            throw IOException("This cartridge or engine cannot import a 512-byte EEPROM save.")
+        }
+        checkSize(current)
+        if ((raw.size until current.size).any { current[it] != (-1).toByte() }) {
+            throw IOException("This game already uses more than 512 bytes. Choose an 8192-byte save.")
+        }
+        return current.copyOf().also { raw.copyInto(it) }
+    }
+
     fun checkSize(payload: ByteArray) {
         if (payload.size != sizeBytes) {
             throw IOException("Expected $sizeBytes bytes for ${type.name}, found ${payload.size}")

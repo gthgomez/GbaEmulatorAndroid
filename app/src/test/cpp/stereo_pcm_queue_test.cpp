@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <cmath>
 #include <iostream>
 #include <thread>
 
@@ -102,6 +103,85 @@ void test_rate_change_bounds_old_pcm_once() {
          "downshift with little headroom preserves every sample");
 }
 
+void test_sync_antialiasing() {
+  constexpr double tau = 6.283185307179586;
+  constexpr std::size_t frames = 512;
+  for (std::size_t factor : {2u, 3u, 4u}) {
+    StereoPcmQueue<2048> queue;
+    std::array<std::int16_t, frames * 4 * 2> input{};
+    std::array<std::int16_t, frames * 2> out{};
+    for (std::size_t i = 0; i < frames * factor; ++i) {
+      // At the new rate, L lands at 1/8 sample rate, R at 3/4 (would alias to 1/4).
+      const double phase = tau * i / factor;
+      input[2 * i] = static_cast<std::int16_t>(std::lround(16000 * std::sin(phase / 8)));
+      input[2 * i + 1] = static_cast<std::int16_t>(std::lround(16000 * std::sin(phase * 0.75)));
+    }
+    expect(queue.enqueue(input.data(), frames * factor) == frames * factor, "seed 2x-4x signal");
+    // Split at a non-periodic boundary. Any filter reset would leak the right channel.
+    constexpr std::size_t first = 137;
+    expect(queue.dequeue_for_playback(out.data(), first, factor, false, 2196).frames == first,
+           "first Sync callback completes");
+    expect(queue.dequeue_for_playback(out.data() + first * 2, frames - first, factor, false, 2196)
+               .frames == frames - first && queue.available_frames() == 0,
+           "split accelerated read consumes exactly N stereo frames per output");
+    std::int64_t pass_energy = 0;
+    std::int64_t alias_energy = 0;
+    for (std::size_t i = 32; i < frames; ++i) {
+      pass_energy += out[2 * i] * out[2 * i];
+      alias_energy += out[2 * i + 1] * out[2 * i + 1];
+    }
+    const auto reference = 16000LL * 16000 * (frames - 32) / 2;
+    expect(std::abs(static_cast<double>(pass_energy) / reference - 1.0) < 0.01,
+           "low-frequency stereo signal retains energy");
+    expect(alias_energy * 10000 < pass_energy, "alias suppressed by at least 40 dB");
+    expect(queue.enqueue(input.data(), frames) == frames, "seed Steady Music playback");
+    expect(queue.dequeue_for_playback(out.data(), frames, factor, true, 2196).frames == frames &&
+               std::equal(out.begin(), out.end(), input.begin()),
+           "Steady Music bypasses Sync filter and stale history");
+    for (std::size_t i = 0; i < frames * factor; ++i) {
+      input[2 * i] = -32768;
+      input[2 * i + 1] = 32767;
+    }
+    expect(queue.enqueue(input.data(), frames * factor) == frames * factor, "seed wrapped extrema");
+    expect(queue.dequeue_for_playback(out.data(), frames, factor, false, 2196).frames == frames &&
+               std::equal(out.begin(), out.end(), input.begin()),
+           "accelerated constant inputs remain exact through both full-scale limits");
+  }
+}
+
+void test_dropout_edges() {
+  StereoDropouts gaps;
+  std::array<std::int16_t, 2 * 64> out{};
+  auto fill = [&] {
+    for (std::size_t i = 0; i < out.size(); i += 2) {
+      out[i] = 16000;
+      out[i + 1] = -16000;
+    }
+  };
+  fill();
+  const auto clean = out;
+  gaps.finish_callback(out.data(), 64, 64);
+  expect(out == clean, "uninterrupted PCM remains bit-exact");
+  gaps.finish_callback(out.data(), 48, 64);
+  expect(out[30] == 16000 && out[32] == 15500 && out[33] == -15500 &&
+             out[94] == 0 && out[95] == 0, "partial callback ramps both channels to zero");
+  expect(std::all_of(out.begin() + 96, out.end(), [](auto x) { return x == 0; }),
+         "missing tail stays silent");
+  fill();
+  gaps.finish_callback(out.data(), 0, 64);
+  expect(std::all_of(out.begin(), out.end(), [](auto x) { return x == 0; }),
+         "complete dropout stays silent");
+  fill();
+  gaps.finish_callback(out.data(), 8, 8);
+  gaps.finish_callback(out.data() + 16, 56, 56);
+  for (int i = 0; i < 64; ++i) {
+    const int expected = std::min(32, i + 1) * 500;
+    expect(out[2 * i] == expected && out[2 * i + 1] == -expected,
+           "recovery ramp spans short callbacks and preserves stereo polarity");
+  }
+  expect(gaps.callbacks == 2 && gaps.frames == 80, "edge smoothing keeps exact dropout counts");
+}
+
 void test_callback_starvation() {
   StereoPcmQueue<8> queue;
   StereoDropouts gaps;
@@ -173,6 +253,8 @@ int main() {
   test_full_queue_and_wraparound();
   test_accelerated_starvation();
   test_fractional_rate_and_latency_limit();
+  test_sync_antialiasing();
+  test_dropout_edges();
   test_concurrent_stereo_order();
   test_callback_starvation();
   test_rate_change_bounds_old_pcm_once();

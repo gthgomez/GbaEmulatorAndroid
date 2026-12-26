@@ -11,6 +11,8 @@ import uuid
 
 
 PACKAGE = "com.gba.emulator.shell.debug"
+if os.environ.get("GBA_ISOLATED_PREVIEW") == "1":
+    PACKAGE += ".preview"
 FIXTURE = "cache/rom-smoke.gba"
 
 

@@ -70,6 +70,10 @@ class EmulatorSession internal constructor(
     private fun supportsStates() = engine != "ed73298b81c80371c0d661fe11c18d987f66d20e" ||
         getCartridgeMetadata()?.saveType != CartridgeMetadata.SaveType.Flash128k
 
+    internal fun snapshotsAvailable(): Boolean = synchronized(lock) {
+        lastLoadedRom != null && supportsStates()
+    }
+
     private fun current(sha: String) = lastLoadedRom?.takeIf { it.sha256 == sha }
         ?: throw IOException("The active game changed. Select the intended game and try again.")
 
@@ -280,6 +284,17 @@ class EmulatorSession internal constructor(
         loadRomLocked(loaded, null)
     }
 
+    // An asynchronous cache read must never replace a game selected in the meantime.
+    // The cold-boot probe exercises cartridge saves, but does not own the player's
+    // automatic resume slot. Only normal, interactive opens participate in that slot.
+    internal fun loadDebugProbe(loaded: RomLoader.LoadedRom): Boolean = synchronized(lock) {
+        if (lastLoadedRom != null || romWithSaveError != null) return@synchronized false
+        if (loadRomLocked(loaded, null) != GbaRuntimeBridge.RuntimeStatus.Ok) return@synchronized false
+        checkpointReadable = false
+        checkpointGeneration = null
+        true
+    }
+
     internal fun recoverCartridge(expectedRomSha256: String, backup: ByteArray): RomLoader.LoadedRom = synchronized(lock) {
         val rom = romWithSaveError?.takeIf { it.sha256 == expectedRomSha256 }
             ?: throw IOException("Select the affected ROM again before restoring its cartridge backup")
@@ -442,12 +457,24 @@ class EmulatorSession internal constructor(
 
     fun importCartridgeSaveFile(
         data: ByteArray, legacyRaw: Boolean, expectedRomSha256: String? = null,
+        confirmSmallEeprom: Boolean = false,
     ): GbaRuntimeBridge.PersistenceStatus =
         synchronized(lock) {
             expectedRomSha256?.let(::current)
             val rom = lastLoadedRom ?: return@synchronized GbaRuntimeBridge.PersistenceStatus.InvalidArgument
             val identity = saveIdentity(handle, rom) ?: return@synchronized GbaRuntimeBridge.PersistenceStatus.NoSaveConfigured
-            val payload = if (legacyRaw) data.also(identity::checkSize) else CartridgeSaveFile.decode(identity, data)
+            val payload = when {
+                !legacyRaw -> CartridgeSaveFile.decode(identity, data)
+                confirmSmallEeprom -> {
+                    if (expectedRomSha256 == null || failedFrame != null) {
+                        throw IOException("Reopen the selected game before importing a small EEPROM save.")
+                    }
+                    val current = GbaRuntimeBridge.exportCartridgeSave(handle)
+                        ?: throw IOException("Cannot verify current EEPROM contents.")
+                    identity.expandSmallEeprom(data, current, GbaRuntimeBridge.nativeSupportsNarrowEeprom())
+                }
+                else -> data.also(identity::checkSize)
+            }
             // Restart in a staged runtime. The old game's working RAM could
             // otherwise overwrite restored progress on the next guest save.
             if (loadRomLocked(rom, recovery = null, replacement = payload.copyOf()) == GbaRuntimeBridge.RuntimeStatus.Ok) {

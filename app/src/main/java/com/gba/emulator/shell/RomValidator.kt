@@ -77,40 +77,33 @@ object RomValidator {
         return sum == 0
     }
 
+    // Scan once, including unaligned tags and those beyond embedded NULs.
+    // Multiple library versions of the same protocol are a single hint.
     fun detectSaveTypeHint(rom: ByteArray): SaveTypeHint {
-        val hasSram = containsAscii(rom, "SRAM_V")
-        val hasFlash128 = containsAscii(rom, "FLASH1M_V")
-        val hasFlash64 = containsAscii(rom, "FLASH512_V") || containsAscii(rom, "FLASH_V")
-        val hasEeprom = containsAscii(rom, "EEPROM_V")
-        val count = listOf(hasSram, hasFlash128, hasFlash64, hasEeprom).count { it }
-        return when {
-            count == 0 -> SaveTypeHint.None
-            count > 1 -> SaveTypeHint.Ambiguous
-            hasSram -> SaveTypeHint.Sram
-            hasFlash128 -> SaveTypeHint.Flash128
-            hasFlash64 -> SaveTypeHint.Flash64
-            else -> SaveTypeHint.Eeprom
+        var found = SaveTypeHint.None
+        for (i in rom.indices) {
+            val next = when (rom[i].toInt()) {
+                'S'.code -> if (rom.matchesAt(i, "SRAM_V") || rom.matchesAt(i, "SRAM_F_V"))
+                    SaveTypeHint.Sram else continue
+                'F'.code -> when {
+                    rom.matchesAt(i, "FLASH1M_V") -> SaveTypeHint.Flash128
+                    rom.matchesAt(i, "FLASH512_V") || rom.matchesAt(i, "FLASH_V") -> SaveTypeHint.Flash64
+                    else -> continue
+                }
+                'E'.code -> if (rom.matchesAt(i, "EEPROM_V")) SaveTypeHint.Eeprom else continue
+                else -> continue
+            }
+            if (found != SaveTypeHint.None && found != next) return SaveTypeHint.Ambiguous
+            found = next
         }
+        return found
     }
 
-    private fun containsAscii(rom: ByteArray, marker: String): Boolean {
-        if (marker.isEmpty() || rom.size < marker.length) {
-            return false
+    private fun ByteArray.matchesAt(offset: Int, marker: String): Boolean {
+        if (size - offset < marker.length) return false
+        for (i in marker.indices) {
+            if (this[offset + i].toInt() != marker[i].code) return false
         }
-        val needle = marker.encodeToByteArray()
-        val limit = rom.size - needle.size
-        for (start in 0..limit) {
-            var matched = true
-            for (index in needle.indices) {
-                if (rom[start + index] != needle[index]) {
-                    matched = false
-                    break
-                }
-            }
-            if (matched) {
-                return true
-            }
-        }
-        return false
+        return true
     }
 }

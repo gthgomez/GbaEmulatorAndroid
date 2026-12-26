@@ -54,7 +54,7 @@ jobs:
           - qualification: locked
             engine_revision: ''
           - qualification: development
-            engine_revision: 9cd454fc6c618f0ee70e7296bcd77849278c96f8
+            engine_revision: f1c7ce25f8e6fc27d3033968c922af391605e090
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -194,6 +194,40 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Build and verify an isolated Android preview
+        if: ${{ matrix.qualification == 'development' }}
+        env:
+          GBA_CORE_OVERRIDE: ${{ steps.core-dev.outputs.path }}
+          ENGINE_REVISION: ${{ matrix.engine_revision }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon -PgbaIsolatedPreview=true :app:assembleDebug
+          output="$RUNNER_TEMP/preview"
+          mkdir -p "$output"
+          apk="$output/Flowframe-Preview.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
+          lock_revision="$(python3 -c 'import json; print(json.load(open("core.lock.json"))["core"]["commit"])')"
+          python3 tools/android_apk_qualification.py "$apk" "$ENGINE_REVISION" development "$lock_revision"
+          python3 tools/verify-jni.py "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/preview-package.txt"
+          grep -F "package: name='com.gba.emulator.shell.debug.preview' versionCode='$GBA_VERSION_CODE'" "$RUNNER_TEMP/preview-package.txt"
+          grep -F "application-label:'Flowframe Preview'" "$RUNNER_TEMP/preview-package.txt"
+          unzip -p "$apk" 'classes*.dex' | grep -aF "$GITHUB_SHA" > /dev/null
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" > "$output/APP-SIGNING-CERTIFICATE.txt"
+          printf 'app_commit=%s\ncore_commit=%s\npackage=com.gba.emulator.shell.debug.preview\n' "$GITHUB_SHA" "$ENGINE_REVISION" > "$output/BUILD-IDENTITY.txt"
+          (cd "$output" && sha256sum Flowframe-Preview.apk | tee SHA256SUMS)
+
+      - name: Upload isolated preview
+        if: ${{ matrix.qualification == 'development' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowframe-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/preview/
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Build lower-version seed from the previous hosted baseline
         env:
           GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
@@ -232,6 +266,7 @@ jobs:
             ${{ runner.temp }}/android-qualification/oboe-results.txt
             ${{ runner.temp }}/android-qualification/process-save-results.txt
             ${{ runner.temp }}/android-qualification/upgrade-results.txt
+            ${{ runner.temp }}/android-qualification/preview-results.txt
           if-no-files-found: warn
           retention-days: 30
 

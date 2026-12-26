@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.gba.emulator.shell.GbaRuntimeBridge
 import java.util.concurrent.ArrayBlockingQueue
+import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,16 +105,13 @@ class GameViewportSurfaceController {
         frames.cancel()
     }
 
-    private val bitmap = Bitmap.createBitmap(
-        GbaRuntimeBridge.SCREEN_WIDTH,
-        GbaRuntimeBridge.SCREEN_HEIGHT,
-        Bitmap.Config.RGB_565,
-    )
+    private val bitmap = Rgb565Framebuffer.create()
     private val paint = Paint().apply { isFilterBitmap = false }
     private val lcdPaint = Paint().apply { color = 0x30000000 }
     private val scanlines = FloatArray(GbaRuntimeBridge.SCREEN_HEIGHT * 4)
     private val srcRect = Rect(0, 0, GbaRuntimeBridge.SCREEN_WIDTH, GbaRuntimeBridge.SCREEN_HEIGHT)
     private val dstRect = Rect()
+    private val lcdBounds = Rect()
 
     /**
      * Wall time of the most recent [presentOnSurface] call in nanoseconds (lock + draw + post).
@@ -152,20 +150,17 @@ class GameViewportSurfaceController {
         )
     }
 
-    fun prepareBitmap(rgb565Pixels: ShortArray): Bitmap {
-        require(rgb565Pixels.size == GbaRuntimeBridge.FRAMEBUFFER_PIXELS) {
-            "expected ${GbaRuntimeBridge.FRAMEBUFFER_PIXELS} pixels, got ${rgb565Pixels.size}"
-        }
-        bitmap.copyPixelsFromBuffer(java.nio.ShortBuffer.wrap(rgb565Pixels))
-        return bitmap
-    }
+    fun prepareBitmap(rgb565Pixels: ShortArray): Bitmap =
+        Rgb565Framebuffer.upload(bitmap, rgb565Pixels)
 
     /** Same draw path for a locked Surface buffer and the offline Canvas probe.
      * Call on the presentation thread only. The paint and scratch coordinates are reused. */
     internal fun drawFrame(canvas: Canvas, frameBitmap: Bitmap, viewWidth: Int, viewHeight: Int) {
+        if (viewWidth <= 0 || viewHeight <= 0) return
         val scale = viewportScale(viewWidth, viewHeight, integerScale)
-        val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).toInt()
-        val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).toInt()
+        // Truncating can discard a full column even when the width sets the scale.
+        val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).roundToInt().coerceIn(1, viewWidth)
+        val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).roundToInt().coerceIn(1, viewHeight)
         val left = (viewWidth - drawnWidth) / 2
         val top = (viewHeight - drawnHeight) / 2
         dstRect.set(left, top, left + drawnWidth, top + drawnHeight)
@@ -173,13 +168,20 @@ class GameViewportSurfaceController {
         if (drawnWidth != viewWidth || drawnHeight != viewHeight) canvas.drawColor(Color.BLACK)
         canvas.drawBitmap(frameBitmap, srcRect, dstRect, paint)
         if (lcdFilter && scale >= 2f) {
-            lcdPaint.strokeWidth = (scale * 0.25f).coerceAtLeast(1f)
-            repeat(GbaRuntimeBridge.SCREEN_HEIGHT) { row ->
-                val y = top + (row + 1) * scale - lcdPaint.strokeWidth / 2
-                scanlines[row * 4] = left.toFloat()
-                scanlines[row * 4 + 1] = y
-                scanlines[row * 4 + 2] = (left + drawnWidth).toFloat()
-                scanlines[row * 4 + 3] = y
+            if (lcdBounds != dstRect) {
+                lcdBounds.set(dstRect)
+                val lines = GbaRuntimeBridge.SCREEN_HEIGHT
+                val thickness = (drawnHeight / (4f * lines)).roundToInt().coerceAtLeast(1)
+                lcdPaint.strokeWidth = thickness.toFloat()
+                // Match the rasterized destination. At fractional scale, using
+                // the unrounded scale drifts into the next scanline near the bottom.
+                repeat(lines) { row ->
+                    val y = top + lcdRowEnd(row, drawnHeight) - thickness / 2f
+                    scanlines[row * 4] = left.toFloat()
+                    scanlines[row * 4 + 1] = y
+                    scanlines[row * 4 + 2] = dstRect.right.toFloat()
+                    scanlines[row * 4 + 3] = y
+                }
             }
             canvas.drawLines(scanlines, lcdPaint)
         }
@@ -216,11 +218,15 @@ class GameViewportSurfaceController {
         lastLockCanvasNanos = System.nanoTime() - lockStartNanos
         try {
             if (binding !== gate.binding || generation != gate.generation) {
+                // A successful lock has to be posted even if retired while
+                // waiting for it. Never expose the previous buffer contents.
+                canvas.drawColor(Color.BLACK)
                 return PresentResult.InvalidSurface
             }
             val viewWidth = holder.surfaceFrame.width()
             val viewHeight = holder.surfaceFrame.height()
             if (viewWidth <= 0 || viewHeight <= 0) {
+                canvas.drawColor(Color.BLACK)
                 return PresentResult.InvalidDimensions
             }
             drawFrame(canvas, frameBitmap, viewWidth, viewHeight)
@@ -251,6 +257,13 @@ fun GameViewportSurface(
     )
 }
 
+
+// Exclusive destination boundary using nearest-neighbour pixel centres.
+// Exact half-pixel ties belong to the following source row.
+internal fun lcdRowEnd(row: Int, drawnHeight: Int): Int {
+    val lines = GbaRuntimeBridge.SCREEN_HEIGHT
+    return ((row + 1) * drawnHeight + (lines - 1) / 2) / lines
+}
 
 internal fun viewportScale(width: Int, height: Int, integer: Boolean): Float {
     val fit = minOf(

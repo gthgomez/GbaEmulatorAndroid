@@ -9,6 +9,9 @@ val coreBootstrap = rootProject.file("tools/bootstrap-core.py")
 val localPinnedCore = rootProject.file("deps/GBA_Emulator")
 val localPinnedCoreExists = localPinnedCore.resolve(".git").exists()
 val coreDevelopment = coreOverride != null || (coreEnvironment == null && !localPinnedCoreExists)
+// Separate package and data directory for explicitly requested local trial builds.
+val isolatedPreview = providers.gradleProperty("gbaIsolatedPreview").orNull?.toBooleanStrict() ?: false
+require(!isolatedPreview || coreOverride != null) { "Set GBA_CORE_OVERRIDE to the preview engine checkout" }
 val coreSource = when {
     coreOverride != null -> rootProject.file(coreOverride)
     coreEnvironment != null -> rootProject.file(coreEnvironment)
@@ -57,11 +60,15 @@ android {
         }
     }
 
+    if (isolatedPreview) {
+        sourceSets.getByName("debug").res.srcDir("src/isolatedPreview/res")
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            applicationIdSuffix = if (isolatedPreview) ".debug.preview" else ".debug"
+            versionNameSuffix = if (isolatedPreview) "-debug-preview" else "-debug"
         }
         release {
             isMinifyEnabled = false

@@ -92,7 +92,7 @@ internal fun LibraryShelf(
     val recent = games.filter { it.lastPlayed > 0 }.maxByOrNull { it.lastPlayed }
     if (activeId == null && recent != null) {
         Button(onClick = { play(recent) }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
-            Text("Continue · ${recent.name}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("Continue · ${recent.id.take(8)} · ${recent.name}", maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,7 +145,7 @@ internal fun LibraryShelf(
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Row(
-                        Modifier.weight(1f).clickable(enabled = ready, onClickLabel = "Play ${game.name}") { play(game) }
+                        Modifier.weight(1f).clickable(enabled = ready, onClickLabel = "Play ${game.name} · ${game.id.take(8)}") { play(game) }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -169,7 +169,9 @@ internal fun LibraryShelf(
                                 minutes < 60 -> "$minutes min"
                                 else -> "${minutes / 60} h ${minutes % 60} min"
                             }
-                            Text("${game.id.take(6)} · $time", style = MaterialTheme.typography.labelSmall)
+                            val title = game.title.takeUnless { it.isBlank() || it == game.name || it == "Unknown" }
+                            Text(listOfNotNull(game.id.take(8), title, time).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     IconButton(enabled = ready, onClick = {

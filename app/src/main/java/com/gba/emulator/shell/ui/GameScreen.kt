@@ -105,7 +105,12 @@ internal fun GameScreen(
         failure = frame
         Log.w(LOG_TAG, describe(frame))
     }
-    val statusText = listOfNotNull(failure?.let(::describe), overlayText.takeIf { it.isNotBlank() })
+    val saveContext = remember(failure, gameId) {
+        if (failure?.stopReason == GbaRuntimeBridge.StopReason.UnsupportedInstruction) {
+            session.loadedRom?.let { saveNotice(it.validation.saveTypeHint, session.getCartridgeMetadata()?.saveType) }
+        } else null
+    }
+    val statusText = listOfNotNull(failure?.let(::describe), saveContext, overlayText.takeIf { it.isNotBlank() })
         .joinToString("\n")
     val debugOverlayTemplate = stringResource(R.string.game_debug_overlay)
     val loadingGraphicsText = stringResource(R.string.game_loading_graphics)
