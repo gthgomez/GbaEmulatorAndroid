@@ -236,6 +236,11 @@ jobs:
           git fetch --depth=1 origin 6b2c586b9bc355f32a8b0f01e4bec9bdf05f563f
           git worktree add --detach "$RUNNER_TEMP/seed" FETCH_HEAD
           cd "$RUNNER_TEMP/seed"
+          # Reproduce the historical lock even when the candidate engine changes.
+          if [[ -z "$GBA_CORE_OVERRIDE" ]]; then
+            seed_core="$(python3 tools/bootstrap-core.py --dest "$RUNNER_TEMP/seed/deps/GBA_Emulator")"
+            export GBA_EMULATOR_ROOT="$seed_core"
+          fi
           ./gradlew --no-daemon :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/seed.apk"
 
