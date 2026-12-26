@@ -315,7 +315,7 @@ class EmulatorSession internal constructor(
             null
         }
         val next = GbaRuntimeBridge.nativeCreate()
-        check(next != 0L) { "nativeCreate failed" }
+        if (next == 0L) throw IOException("Cannot allocate a new game session. Close other apps and retry.")
         return try {
             val status = GbaRuntimeBridge.loadGame(next, loaded.bytes)
             if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return status

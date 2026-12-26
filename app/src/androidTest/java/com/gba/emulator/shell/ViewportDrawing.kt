@@ -124,11 +124,15 @@ private fun checkFractionalViewport(renderer: GameViewportSurfaceController) {
                 fun guestRow(at: Int) = (2 * at + 1) * 160 / (2 * 405)
                 for (x in intArrayOf(0, 303, 606)) {
                     val pixel = target.getPixel(x, y)
-                    when {
-                        line !in 0 until 405 -> check(pixel == Color.BLACK)
-                        filter && guestRow(line) != guestRow(line + 1) ->
-                            check(Color.red(pixel) in 206..208)
-                        else -> check(pixel == Color.WHITE)
+                    val expectedBand = filter && line in 0 until 405 && guestRow(line) != guestRow(line + 1)
+                    val correct = when {
+                        line !in 0 until 405 -> pixel == Color.BLACK
+                        expectedBand -> Color.red(pixel) in 206..208 && Color.green(pixel) in 206..208 &&
+                            Color.blue(pixel) in 206..208 && Color.alpha(pixel) == 255
+                        else -> pixel == Color.WHITE
+                    }
+                    check(correct) {
+                        "Fractional viewport at $x,$y line=$line lcd=$filter band=$expectedBand pixel=${pixel.toUInt().toString(16)}"
                     }
                 }
             }

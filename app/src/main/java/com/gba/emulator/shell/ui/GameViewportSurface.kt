@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -107,8 +108,12 @@ class GameViewportSurfaceController {
 
     private val bitmap = Rgb565Framebuffer.create()
     private val paint = Paint().apply { isFilterBitmap = false }
-    private val lcdPaint = Paint().apply { color = 0x30000000 }
-    private val scanlines = FloatArray(GbaRuntimeBridge.SCREEN_HEIGHT * 4)
+    private val lcdPaint = Paint().apply {
+        color = 0x30000000
+        isAntiAlias = false
+        style = Paint.Style.FILL
+    }
+    private val scanlines = Path()
     private val srcRect = Rect(0, 0, GbaRuntimeBridge.SCREEN_WIDTH, GbaRuntimeBridge.SCREEN_HEIGHT)
     private val dstRect = Rect()
     private val lcdBounds = Rect()
@@ -172,18 +177,16 @@ class GameViewportSurfaceController {
                 lcdBounds.set(dstRect)
                 val lines = GbaRuntimeBridge.SCREEN_HEIGHT
                 val thickness = (drawnHeight / (4f * lines)).roundToInt().coerceAtLeast(1)
-                lcdPaint.strokeWidth = thickness.toFloat()
-                // Match the rasterized destination. At fractional scale, using
-                // the unrounded scale drifts into the next scanline near the bottom.
+                // Exact, integral bands include both end pixels even when the
+                // viewport touches the Canvas clip. Rebuild only after a resize.
+                scanlines.rewind()
                 repeat(lines) { row ->
-                    val y = top + lcdRowEnd(row, drawnHeight) - thickness / 2f
-                    scanlines[row * 4] = left.toFloat()
-                    scanlines[row * 4 + 1] = y
-                    scanlines[row * 4 + 2] = dstRect.right.toFloat()
-                    scanlines[row * 4 + 3] = y
+                    val bottom = top + lcdRowEnd(row, drawnHeight)
+                    scanlines.addRect(left.toFloat(), (bottom - thickness).toFloat(),
+                        dstRect.right.toFloat(), bottom.toFloat(), Path.Direction.CW)
                 }
             }
-            canvas.drawLines(scanlines, lcdPaint)
+            canvas.drawPath(scanlines, lcdPaint)
         }
     }
 

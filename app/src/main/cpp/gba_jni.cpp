@@ -204,7 +204,11 @@ Java_com_gba_emulator_shell_GbaCoreBridge_nativeStateHash(JNIEnv*, jclass, jlong
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeCreate(JNIEnv*, jclass) {
-  return reinterpret_cast<jlong>(new gba::core::AndroidRuntime());
+  try {
+    return reinterpret_cast<jlong>(new gba::core::AndroidRuntime());
+  } catch (const std::bad_alloc&) {
+    return 0;
+  }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -239,7 +243,7 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeSupportsNarrowEeprom(JNIEnv*,
 }
 
 static jint load_runtime_rom(JNIEnv* env, jlong handle, jbyteArray rom_bytes,
-                             jbyteArray calendar_bytes) {
+                             jbyteArray calendar_bytes) try {
   if (handle == 0 || rom_bytes == nullptr) {
     return runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument);
   }
@@ -251,12 +255,7 @@ static jint load_runtime_rom(JNIEnv* env, jlong handle, jbyteArray rom_bytes,
   if (size > kMaxRom) {
     return runtime_status_to_java(gba::core::AndroidRuntimeStatus::rom_rejected);
   }
-  std::vector<std::uint8_t> rom;
-  try {
-    rom.resize(static_cast<std::size_t>(size));
-  } catch (const std::bad_alloc&) {
-    return runtime_status_to_java(gba::core::AndroidRuntimeStatus::rom_rejected);
-  }
+  std::vector<std::uint8_t> rom(static_cast<std::size_t>(size));
   env->GetByteArrayRegion(rom_bytes, 0, size, reinterpret_cast<jbyte*>(rom.data()));
   if (env->ExceptionCheck()) {
     return runtime_status_to_java(gba::core::AndroidRuntimeStatus::invalid_argument);
@@ -279,6 +278,9 @@ static jint load_runtime_rom(JNIEnv* env, jlong handle, jbyteArray rom_bytes,
   (void)calendar_bytes;
 #endif
   return runtime_status_to_java(as_runtime(handle)->load_rom(rom));
+} catch (const std::bad_alloc&) {
+  // Includes the engine's owned copy and cartridge save storage.
+  return runtime_status_to_java(gba::core::AndroidRuntimeStatus::rom_rejected);
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -581,7 +583,11 @@ Java_com_gba_emulator_shell_GbaRuntimeBridge_nativeExportSave(JNIEnv* env, jclas
   if (!memory.has_game_pak_save()) {
     return env->NewByteArray(0);
   }
-  return vector_to_jbyte_array(env, memory.export_game_pak_save());
+  try {
+    return vector_to_jbyte_array(env, memory.export_game_pak_save());
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -633,10 +639,13 @@ jint restore_checked_state(gba::core::CoreSession& live, const std::vector<std::
   }
   // The native state contains the original ROM and save protocol. Validate
   // both before changing the active session, including for older state files.
-  if (!live.memory().has_game_pak_rom() ||
-      scratch->memory().export_game_pak_rom() != live.memory().export_game_pak_rom()) {
-    return 100;
-  }
+#ifdef GBA_ANDROID_RUNTIME_HAS_ROM_COMPARISON
+  const bool matches = live.memory().same_game_pak_rom(scratch->memory());
+#else
+  const bool matches = live.memory().has_game_pak_rom() &&
+      scratch->memory().export_game_pak_rom() == live.memory().export_game_pak_rom();
+#endif
+  if (!matches) return 100;
   if (scratch->memory().game_pak_save_type() != live.memory().game_pak_save_type()) {
     return 101;
   }
