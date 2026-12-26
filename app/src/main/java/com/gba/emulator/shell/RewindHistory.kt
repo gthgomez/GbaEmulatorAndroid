@@ -85,7 +85,7 @@ internal class RewindHistory(
         frames = 0
     }
 
-    private companion object {
+    companion object {
         const val MAX_CAPTURE_NS = 20_000_000L
         const val TOO_SLOW = "Capture too costly on this device. Rewind turned off."
         const val LIMIT = 8 * 1024 * 1024

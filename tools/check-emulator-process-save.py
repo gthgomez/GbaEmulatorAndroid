@@ -165,6 +165,13 @@ def main():
             if (raw[:8] != struct.pack(">II", 0x47425331, 1) or raw[8:72] != sha.encode() or
                     raw[72:104] != hashlib.sha256(raw[104:]).digest()):
                 raise RuntimeError("Persisted ROM identity, SRAM type, or payload checksum disagrees")
+            if preview:
+                # Stop-time metrics include intentional silence and the first
+                # producer write. Only log this stream's numeric startup fields.
+                audio = shell("logcat", "-d", "--pid", pid, "-s", "GbaApuAudio:D").stdout.decode(errors="replace")
+                for entry in audio.splitlines():
+                    if "audio startup: first_enqueue_ns=" in entry:
+                        print(entry, flush=True)
             if marker == 0x31:
                 original = raw
             else:

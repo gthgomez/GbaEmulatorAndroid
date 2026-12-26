@@ -131,32 +131,32 @@ class StereoPcmQueue {
     // after one video period rounded to a callback. With a sustained
     // producer and larger callbacks, allow up to two periods in total.
     // Every silent frame still counts towards the dropout metrics.
-    if (refill_ && rate == 1.0f && waited_ < kBatch &&
-        frames <= 2 * kBatch - waited_ && frames + kBatch <= CapacityFrames) {
+    std::size_t prefix = 0;
+    if (refill_ && rate == 1.0f && frames <= 2 * kBatch &&
+        frames + kBatch <= CapacityFrames) {
       const auto pending = write_pos_.load(std::memory_order_acquire) -
                            read_pos_.load(std::memory_order_relaxed);
       if (pending == 0) return {0, 0};
-      if (pending <= frames + kBatch) {
+      // Remember a large callback across smaller ones. A small request
+      // alone cannot establish that the next burst will fit. Preserve
+      // the short-tail release rule when no second batch has arrived.
+      refill_block_ = std::max(refill_block_, frames);
+      // Reserve half a video period for producer jitter beyond the
+      // largest observed request. Never wait more than two periods.
+      const auto target = std::min(2 * kBatch, refill_block_ + kBatch / 2);
+      if (waited_ < kBatch && frames <= 2 * kBatch - waited_ &&
+          pending <= frames + kBatch) {
+        prefix = frames;
+      } else if (waited_ > 0 && waited_ < target &&
+                 (waited_ < kBatch || pending > kBatch) && pending < 2 * kBatch + refill_block_) {
+        prefix = std::min(frames, target - waited_);
+      }
+      if (prefix == frames) {
         waited_ += frames;
         return {0, 0};
       }
     }
-    std::size_t prefix = 0;
-    if (refill_ && rate == 1.0f && frames >= kBatch && frames < 2 * kBatch &&
-        waited_ >= kBatch && waited_ < 2 * kBatch) {
-      const auto pending = write_pos_.load(std::memory_order_acquire) -
-                           read_pos_.load(std::memory_order_relaxed);
-      // More than a single batch arrived, but consuming a full callback
-      // now leaves less than one batch in reserve. Resume mid-callback
-      // instead of holding back another entire device block.
-      if (pending > kBatch && pending <= frames + kBatch) {
-        prefix = 2 * kBatch - waited_;
-        if (prefix == frames) {
-          waited_ += frames;
-          return {0, 0};
-        }
-      }
-    }
+    refill_block_ = 0;
     auto result = dequeue(output + prefix * kChannels, frames - prefix, rate, limit);
     result.prefix = prefix;
     refill_ = result.frames == 0 && rate == 1.0f;
@@ -247,6 +247,7 @@ class StereoPcmQueue {
   // ceil(280896 guest cycles / 512 cycles per stereo frame).
   static constexpr std::size_t kBatch = 549;
   bool refill_ = false;
+  std::size_t refill_block_ = 0;
   std::size_t waited_ = 0;
   StereoDecimator filter_;
   alignas(64) std::atomic<std::size_t> write_pos_{0};

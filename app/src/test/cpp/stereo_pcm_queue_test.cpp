@@ -257,6 +257,38 @@ void test_refill_after_empty_callback() {
   expect(play(1200) == 512, "callbacks longer than two video frames never wait");
 }
 
+void test_mixed_refill() {
+  using Sizes = std::array<std::size_t, 2>;
+  for (const auto blocks : {Sizes{128, 822}, Sizes{822, 128}, Sizes{548, 822},
+                            Sizes{822, 548}, Sizes{300, 800}, Sizes{32, 512}}) {
+    StereoPcmQueue<8192> queue;
+    StereoDropouts gaps;
+    std::array<std::int16_t, 2 * 822> pcm{};
+    auto play = [&](std::size_t n) {
+      const auto r = queue.dequeue_for_playback(pcm.data(), n, 1, false, 2196);
+      gaps.finish_callback(pcm.data(), r.frames, n, r.prefix);
+      return r;
+    };
+    expect(play(blocks[0]).frames == 0, "mixed callback startup gap");
+    std::size_t t = 0, batch = 0, written = 0, copied = 0, index = 0;
+    while (t < 32768 * 10) {
+      const auto block = blocks[index++ % 2];
+      while (written + (batch % 7 == 3 ? 200 : 0) <= t) {
+        const auto next = ++batch * 280896 / 512;
+        expect(queue.enqueue(pcm.data(), next - written) == next - written, "mixed input fits");
+        written = next;
+      }
+      const auto r = play(block);
+      if (copied) expect(r.frames == block, "mixed refill never runs dry again");
+      else expect(t + (r.frames ? r.prefix : block) <= 1098, "mixed refill deadline");
+      t += block;
+      copied += r.frames;
+      expect(copied + queue.available_frames() == written &&
+                 gaps.frames == t + blocks[0] - copied, "mixed frame accounting");
+    }
+  }
+}
+
 void test_dropout_edges() {
   StereoDropouts gaps;
   std::array<std::int16_t, 2 * 64> out{};
@@ -364,6 +396,7 @@ int main() {
   test_sync_antialiasing();
   test_cold_producer();
   test_refill_after_empty_callback();
+  test_mixed_refill();
   test_dropout_edges();
   test_concurrent_stereo_order();
   test_callback_starvation();
