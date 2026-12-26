@@ -14,8 +14,17 @@ cat > "$dest/android/log.h" <<'LOG'
 #define __android_log_write(level,tag,msg) std::fputs(msg,stderr)
 LOG
 # Lazy resolution leaves the uncalled Oboe symbols unresolved on Linux.
-mapfile -t sources < <(grep -oE '[a-z0-9_]+\.cpp' app/src/main/cpp/CMakeLists.txt |grep -vE 'apu_audio_oboe|gba_jni')
-for i in "${!sources[@]}"; do sources[$i]="$core/src/core/${sources[$i]}"; done
+# Use the selected engine's manifest. Android-only source files do not
+# belong to the host bridge, even when a new variant adds another .cpp.
+if [[ -f "$core/cmake/GbaCoreSources.cmake" ]]; then
+    cmake -DCORE="$core" -DOUT="$dest/runtime.txt" -P tools/jni/runtime-sources.cmake
+    mapfile -t sources < "$dest/runtime.txt"
+else
+    # Pre-manifest pins list explicit GBA_CORE_DIR paths in the Android build.
+    mapfile -t sources < <(sed -nE 's@^[[:space:]]*\$\{GBA_CORE_DIR\}/([a-z0-9_]+\.cpp)[[:space:]]*$@\1@p' app/src/main/cpp/CMakeLists.txt)
+    for i in "${!sources[@]}"; do sources[$i]="$core/src/core/${sources[$i]}"; done
+fi
+(( ${#sources[@]} > 0 )) || { echo "No engine runtime sources found" >&2; exit 1; }
 g++ -O3 -std=c++17 -shared -fPIC -pthread -I"$jdk/include" -I"$jdk/include/linux" \
   -I"$dest" -I"$core/include" app/src/main/cpp/gba_jni.cpp "${sources[@]}" -o "$dest/libbridge.so"
 javac -d "$dest" tools/jni/GbaRuntimeBridge.java
