@@ -98,6 +98,8 @@ internal object DiagnosticProbe {
             check(GbaRuntimeBridge.seedDemoEnvironment(handle) == GbaRuntimeBridge.RuntimeStatus.Ok)
             var signature = 1L
             var tone = false
+            var clocks = 0L
+            var stereoFrames = 0L
             repeat(WARMUP + SAMPLES) { index ->
                 progress(index)
                 val start = System.nanoTime()
@@ -113,6 +115,12 @@ internal object DiagnosticProbe {
                     check(checkNotNull(GbaRuntimeBridge.getVideoDiagnostics(handle)).nonZeroPixelCount > 0)
                 }
                 if (index >= WARMUP) times[index - WARMUP] = System.nanoTime() - start
+                // The seed advances the APU by three samples before the
+                // first CPU instruction. All subsequent samples follow the
+                // 16,777,216 / 32,768 clock ratio with no per-frame rounding.
+                clocks += frame.schedulerCyclesDelta
+                stereoFrames += length / 2
+                check(stereoFrames == 3L + clocks / 512L)
                 if (index == 0) check(GbaRuntimeBridge.pixel(handle, 0, 0) == 0x1234 && length >= 6)
                 check(length == frame.audioSamples * 2 && pixels.all { it == 0xa464.toShort() })
                 signature = signature * 31 + pixels.contentHashCode()

@@ -127,6 +127,20 @@ jobs:
           GBA_CORE_OVERRIDE: ${{ matrix.qualification == 'development' && steps.core-dev.outputs.path || '' }}
         run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
 
+      - name: Replay frame timing, audio and rewind with the matching host bridge
+        env:
+          CORE_PATH: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
+        run: |
+          set -euo pipefail
+          # Never link a historical host library against a newer JNI interface.
+          bash tools/jni/run-linux.sh "$CORE_PATH"
+          wrapper="$(sed -nE 's@^distributionUrl=.*/(gradle-[0-9.]+)-bin.zip.*@\1@p' gradle/wrapper/gradle-wrapper.properties)"
+          [[ "$wrapper" =~ ^gradle-[0-9.]+$ ]]
+          shopt -s nullglob
+          homes=("${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/$wrapper-bin"/*/"$wrapper")
+          test "${#homes[@]}" = 1
+          GRADLE_HOME="${homes[0]}" bash tools/jni/run-rewind.sh
+
       - name: Identify APKs and verify both native ABIs
         env:
           CORE_PATH: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}

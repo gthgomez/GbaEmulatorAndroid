@@ -37,7 +37,7 @@ internal class GameplayLoop(
         val batchFrames: Int,
         val underruns: Int,
         val behindSchedule: Boolean,
-        val video: GbaRuntimeBridge.VideoDiagnostics?,
+        val speedLabel: String,
     )
 
     suspend fun run(
@@ -133,7 +133,7 @@ internal class GameplayLoop(
                         publish(ended = false)
                         nextSnapshot = stepped + 500_000_000L
                     }
-                    val updateDue = completed == 1 || completed % 30 == 0
+                    val updateDue = BuildConfig.DEBUG && (completed == 1 || completed % 30 == 0)
                     val underruns = if (updateDue || logger.enabled) audio.playbackUnderruns else 0
                     if (logger.enabled) logger.logFrame(
                         PlaytestDataLogger.FrameMetrics(
@@ -142,9 +142,8 @@ internal class GameplayLoop(
                         ),
                     )
                     if (updateDue) {
-                        val diagnostics = if (BuildConfig.DEBUG) session.getVideoDiagnostics() else null
                         report(Metrics(frame, completed, stepMillis, result.audioBatchSize / 2, underruns,
-                            wake.behindSchedule, diagnostics))
+                            wake.behindSchedule, current.speed.label))
                     }
                     if (completed == nextAudit) {
                         val present = meter.presentation.snapshot(System.nanoTime())

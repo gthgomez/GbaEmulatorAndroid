@@ -80,7 +80,7 @@ internal class TimingWindow {
 
     fun summary(): Percentiles {
         if (size == 0) return Percentiles(0, 0)
-        val sorted = values.copyOf(size).apply { sort() }
+        val sorted = values.copyOf(size).apply { java.util.Arrays.sort(this) }
         return Percentiles(sorted[(95 * size - 1) / 100], sorted[(99 * size - 1) / 100])
     }
 }

@@ -82,6 +82,18 @@ final class GbaRuntimeBridge {
             long[] partial = nativeStepFrame(handle, 3);
             require(partial[1] == 3 && partial[2] == 0, "bounded");
             long[] frame = nativeStepFrame(handle, 2_000_000);
+            long unsplit = nativeCreate();
+            require(unsplit != 0, "second session");
+            try {
+                require(nativeLoadRom(unsplit, fixture()) == 0, "second load");
+                require(nativeSetButtonMask(unsplit, 9) == 0, "second buttons");
+                require(nativeSeedDemoEnvironment(unsplit) == 0, "second seed");
+                long[] whole = nativeStepFrame(unsplit, 2_000_000);
+                require(partial[9] > 0 && partial[9] + frame[9] == whole[9], "partial cycles double-counted");
+                require(nativeSessionStateHash(handle) == nativeSessionStateHash(unsplit), "split mismatch");
+            } finally {
+                nativeDestroy(unsplit);
+            }
             short[] samples = new short[4096];
             int n = nativeDrainAudioBatch(handle, samples);
             require(frame[2] == 160 && frame[3] * 2 == n, "complete");
@@ -130,7 +142,10 @@ final class GbaRuntimeBridge {
                     if (i == 0) require(nativeDrainAudioBatch(handle, new short[1]) == -1, "short PCM");
                 }
                 cycles += frame[9];
+                long elapsed = cycles - (i + 1L) * 280896L;
+                require(elapsed >= 0 && elapsed < 32, "cumulative cycle drift");
                 samples += n / 2;
+                if (seed) require(samples == 3 + cycles / 512, "seeded PCM clock drift");
                 hash = hash * 31 + Arrays.hashCode(pixels);
                 for (int j = 0; j < n; j++) {
                     if (j % 2 == 0) require(audio[j] == 0, "left channel leaked");

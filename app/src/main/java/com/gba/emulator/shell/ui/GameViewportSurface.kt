@@ -132,8 +132,10 @@ class GameViewportSurfaceController {
     var lastLockCanvasNanos: Long = 0L
         private set
 
-    fun bind(surfaceView: SurfaceView) {
-        surfaceView.holder.addCallback(
+    fun bind(surfaceView: SurfaceView) = bindHolder(surfaceView.holder)
+
+    internal fun bindHolder(target: SurfaceHolder) {
+        target.addCallback(
             object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
                     gate.bind(holder)

@@ -33,3 +33,9 @@ Compare average guest fps with Canvas posts per second. If gameplay stays near 5
 Qualification checks a separate Oboe invocation, seven product methods, all four synthetic runs in A/B/B/A order (B enables periodic video readback), matching output and machine fingerprints, and a heap reading after 32 runtime lifecycles. Run `python3 tools/test-instrumentation-evidence.py` for host rejection controls. To recheck downloaded evidence use `python3 tools/verify_instrumentation.py oboe-results.txt instrumentation-results.txt`.
 
 Use `--replay` only for historical Oboe-enabled test APKs that predate workload hashes and elapsed nanoseconds. For earlier seven-test APKs use the original workflow revision matching that pair. New builds and upgrade qualification require both invocations and the full timing fields.
+
+## Counting guest cycles
+
+The native frame result measures progress from a nominal video boundary. One instruction can cross that boundary. A second call can also resume the same frame after a limited step. Summing boundary progress double counts those clocks. The JNI bridge now subtracts the actual scheduler counts at entry and exit for each call. The existing array still has eleven fields.
+
+In the seeded ARM replay, 180 completed frames end at 50,561,282 cycles. The old sum was 50,561,640. Both runs produced 98,755 stereo samples per channel and the same guest state. This corrects diagnostics and the source clock for intentional silence. It does not prove the absence of physical output underruns. The installed test compares a split call with an uninterrupted run. The Linux JNI probe also checks cumulative time on every frame.

@@ -82,6 +82,7 @@ object GbaRuntimeBridge {
         val stopReason: StopReason,
         val unsupportedSteps: Int,
         val finalPc: Int,
+        // Scheduler clocks elapsed in this call, including partial steps.
         val schedulerCyclesDelta: Long,
         val frameComplete: Boolean,
     ) {
