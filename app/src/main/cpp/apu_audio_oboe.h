@@ -27,6 +27,7 @@ class GbaApuAudioOutput {
     std::uint64_t callback_count = 0;
     std::uint64_t max_callback_ns = 0;
     int32_t buffer_frames = 0;
+    std::uint64_t stretch_frames = 0;
   };
 
   bool start(Owner owner, bool steady_music, float playback_rate);

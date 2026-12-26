@@ -39,6 +39,7 @@ class ApuAudioEngine internal constructor(
         val callbackCount: Long = 0,
         val maxCallbackNanos: Long = 0,
         val bufferFrames: Long = 0,
+        val stretchFrames: Long = 0,
     )
 
     private val lock = Any()
@@ -85,7 +86,7 @@ class ApuAudioEngine internal constructor(
         override fun playbackUnderruns(): Int = nativePlaybackUnderruns(owner)
         override fun metrics(): Metrics {
             val v = nativeMetrics(owner)
-            return Metrics(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10])
+            return Metrics(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11])
         }
         override fun setSteadyMusicEnabled(enabled: Boolean) = nativeSetSteadyMusicEnabled(owner, enabled)
         override fun setPlaybackRateMultiplier(multiplier: Float) =

@@ -98,6 +98,8 @@ struct GbaApuAudioOutput::StreamHolderImpl {
   std::uint64_t overflow_events = 0;
   std::uint64_t dropped_frames = 0;
   std::int64_t first_enqueue_ns = -1;
+  StereoReserve reserve;
+  std::uint64_t stretch_frames = 0;
 };
 
 GbaApuAudioOutput::GbaApuAudioOutput() = default;
@@ -236,7 +238,14 @@ bool GbaApuAudioOutput::enqueue_interleaved_pcm16(Owner owner, const std::int16_
 #ifdef FLOWFRAME_LAB
   lab_audio::copy(0, samples, frame_count);
 #endif
-  const auto accepted = holder_->callback->ring.enqueue(samples, frame_count);
+  auto& callback = *holder_->callback;
+  const bool normal_pitch = callback.steady_music.load(std::memory_order_relaxed) ||
+                            callback.playback_rate.load(std::memory_order_relaxed) == 1.0f;
+  const auto extra = holder_->reserve.extend(samples, frame_count,
+                                             callback.ring.available_frames(), normal_pitch);
+  const auto accepted = callback.ring.enqueue(extra ? holder_->reserve.samples() : samples,
+                                              frame_count + extra);
+  holder_->stretch_frames += extra;
   if (accepted && holder_->first_enqueue_ns < 0) {
     holder_->first_enqueue_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - holder_->callback->start_time).count();
@@ -264,7 +273,7 @@ GbaApuAudioOutput::Metrics GbaApuAudioOutput::metrics(Owner owner) const {
           callback.trimmed_frames.load(std::memory_order_relaxed),
           callback.callback_count.load(std::memory_order_relaxed),
           callback.max_callback_ns.load(std::memory_order_relaxed),
-          holder_->stream->getBufferSizeInFrames()};
+          holder_->stream->getBufferSizeInFrames(), holder_->stretch_frames};
 }
 
 bool GbaApuAudioOutput::stream_failed(Owner owner) const {

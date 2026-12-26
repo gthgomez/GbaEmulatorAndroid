@@ -24,6 +24,7 @@ internal class GameplayLoop(
     private val viewport: GameViewportSurfaceController,
     private val audio: ApuAudioEngine,
     private val logger: PlaytestDataLogger,
+    private val appContext: android.content.Context,
 ) {
     data class Controls(
         val speed: PlaybackSpeedController.PlaybackSpeed = PlaybackSpeedController.PlaybackSpeed.One,
@@ -53,6 +54,7 @@ internal class GameplayLoop(
         val pcm = ShortArray(GbaRuntimeBridge.AUDIO_BATCH_CAPACITY)
         var lastControls: Controls? = null
         var completed = 0
+        var lastSubmission = 0L
         var fresh = 0
         var guestCycles = 0L
         var nextAudit = 60
@@ -75,6 +77,7 @@ internal class GameplayLoop(
             SoakMonitor.record(snapshot, ended)
         }
         audio.beginMeasurement()
+        val hints = GameplayHints.open(appContext)
         try {
             logger.startSession()
             while (currentCoroutineContext().isActive) {
@@ -117,6 +120,7 @@ internal class GameplayLoop(
                     if (!currentCoroutineContext().isActive) return null
                     completed++
                     meter.complete(stepped, stepped - stepStarted)
+                    hints?.report(current.speed.multiplier, stepped - stepStarted)
                     val silentFrames = silence.advance(frame.schedulerCyclesDelta)
                     if (wantAudio) {
                         // A cold first step can outlast the pre-roll. Open only once
@@ -131,12 +135,12 @@ internal class GameplayLoop(
                         }
                     }
                     if (frame.hasFreshVideo) {
-                        // A catch-up batch already owes a newer picture. Avoid
-                        // competing with emulation for CPU on intermediate frames.
-                        // Keep the first picture after a rebind and every input edge.
+                        // Fast batches can skip intermediate pictures. A slow 4-frame
+                        // batch must still give the display a chance each refresh.
                         val edge = keypad.sampledTransitionNanos
                         if (shouldPresentFrame(index, count, edge,
-                                viewport.lastPresentedGeneration.value == generation)) {
+                                viewport.lastPresentedGeneration.value == generation, stepped - lastSubmission)) {
+                            lastSubmission = stepped
                             viewport.submit(generation, video, meter.presentation, edge)
                         } else {
                             meter.presentation.skip()
@@ -163,10 +167,13 @@ internal class GameplayLoop(
                     if (completed == nextAudit) {
                         val present = meter.presentation.snapshot(System.nanoTime())
                         val sound = audio.metrics
+                        val timing = GameplayTelemetry.latest?.takeIf { it.sessionId == started }
                         Log.i(LOG_TAG, "gameplay completed=$completed fresh=$fresh posted=${present.posted} " +
                             "reused=${present.reused} skipped=${present.skipped} " +
                             "lockP95us=${present.lock.p95} drawAndPostP95us=${present.draw.p95} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
+                            "stepP99us=${timing?.stepP99Micros ?: -1} gapP99us=${timing?.intervalP99Micros ?: -1} " +
+                            "hintActive=${if (hints?.active == true) 1 else 0} " +
                             "speedFactor=" + (if (maximum) 0 else current.speed.multiplier) +
                             " playbackMode=" + when (current.audioMode) {
                                 AudioPlaybackMode.Sync -> 1
@@ -186,6 +193,7 @@ internal class GameplayLoop(
         } finally {
             try {
                 try {
+                    hints?.close()
                     session.releaseGameplayKeypad(keypad)
                     publish(ended = true)
                 } finally {
@@ -208,8 +216,10 @@ internal class GameplayLoop(
     }
 }
 
-internal fun shouldPresentFrame(index: Int, count: Int, input: Long?, hasPicture: Boolean): Boolean =
-    index == count - 1 || input != null || !hasPicture
+internal fun shouldPresentFrame(
+    index: Int, count: Int, input: Long?, hasPicture: Boolean, sinceSubmissionNs: Long = 0L,
+): Boolean = index == count - 1 || input != null || !hasPicture ||
+    sinceSubmissionNs >= EmulationFramePacer.GBA_FRAME_NS * 9 / 10
 
 /** Convert nominal guest cycles into silent stereo frames without rounding up every video frame. */
 internal class SilentFrameClock {

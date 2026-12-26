@@ -18,6 +18,21 @@ class GameplayMeterTest {
         }
     }
 
+    @Test fun slowFastForwardBatchesKeepDisplayingWhileTheEngineCatchesUp() {
+        fun displayed(frameNs: Long): List<Int> {
+            var elapsed = 0L
+            return (0 until 4).filter { index ->
+                elapsed += frameNs
+                shouldPresentFrame(index, 4, null, true, elapsed).also { if (it) elapsed = 0L }
+            }
+        }
+        assertEquals(listOf(3), displayed(3_000_000L))
+        assertEquals(listOf(1, 3), displayed(8_000_000L))
+        assertEquals(listOf(0, 1, 2, 3), displayed(17_000_000L))
+        assertEquals(workTargetNs(1) / 2, workTargetNs(2))
+        assertEquals(workTargetNs(4), workTargetNs(Int.MAX_VALUE))
+    }
+
     @Test fun blockedConsumerIsIndependentFromGuestProgress() {
         val meter = GameplayMeter(0)
         val step = EmulationFramePacer.GBA_FRAME_NS

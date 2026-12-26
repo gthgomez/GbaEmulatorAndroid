@@ -67,6 +67,53 @@ class StereoDecimator {
   std::size_t factor_ = 0;
 };
 
+// A late producer can exhaust the queue even at normal pitch. Extend a
+// short batch only below a low watermark by matching two stereo windows,
+// then overlapping them. Sample spacing stays unchanged. All searching
+// and blending runs on the producer, never on the Oboe callback.
+class StereoReserve {
+ public:
+  static constexpr std::size_t kThreshold = 850;
+  static constexpr std::size_t kMaxExtra = 176;
+  static constexpr std::size_t kOverlap = 96;
+
+  std::size_t extend(const std::int16_t* in, std::size_t frames, std::size_t pending,
+                     bool normal_pitch) {
+    if (!normal_pitch || pending >= kThreshold || frames < 548 || frames > 549 || !in) return 0;
+    const std::size_t join = frames / 2;
+    const std::size_t minimum = pending < 549 ? 96 : 64;
+    std::size_t lag = minimum;
+    std::uint32_t best = UINT32_MAX;
+    for (std::size_t candidate = minimum; candidate <= kMaxExtra; ++candidate) {
+      std::uint32_t cost = 0;
+      for (std::size_t i = 2 * join; i < 2 * (join + kOverlap); ++i) {
+        cost += static_cast<std::uint32_t>(std::abs(in[i] - in[i - 2 * candidate]));
+      }
+      if (cost < best) {
+        best = cost;
+        lag = candidate;
+        if (!cost) break;
+      }
+    }
+    std::copy_n(in, 2 * join, output_.data());
+    constexpr int span = kOverlap - 1;
+    for (int i = 0; i <= span; ++i) {
+      for (int c = 0; c < 2; ++c) {
+        const auto j = 2 * (join + i) + c;
+        output_[j] = static_cast<std::int16_t>(
+            (in[j] * (span - i) + in[j - 2 * lag] * i) / span);
+      }
+    }
+    std::copy(in + 2 * (join + kOverlap - lag), in + 2 * frames,
+              output_.data() + 2 * (join + kOverlap));
+    return lag;
+  }
+  const std::int16_t* samples() const { return output_.data(); }
+
+ private:
+  std::array<std::int16_t, 2 * (549 + kMaxExtra)> output_{};
+};
+
 // One producer and one consumer. Neither cursor is reset while a callback can use it.
 template <std::size_t CapacityFrames>
 class StereoPcmQueue {
