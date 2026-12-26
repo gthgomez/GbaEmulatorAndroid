@@ -36,6 +36,7 @@ private fun checkBlockedPresenter(context: Context, rebind: Boolean): String {
     val meter = PresentationMeter(System.nanoTime())
     val pixels = ShortArray(240 * 160) { 0x001f }
     val bitmap = Bitmap.createBitmap(240, 160, Bitmap.Config.ARGB_8888)
+    bitmap.eraseColor(Color.MAGENTA)
     val locked = CountDownLatch(1)
     val resume = CountDownLatch(1)
     val producer = Executors.newSingleThreadExecutor()
@@ -54,7 +55,13 @@ private fun checkBlockedPresenter(context: Context, rebind: Boolean): String {
                 }
                 return Canvas(bitmap)
             }
-            override fun unlockCanvasAndPost(canvas: Canvas) { unlocks++ }
+            override fun unlockCanvasAndPost(canvas: Canvas) {
+                if (++unlocks == 1) {
+                    check(bitmap.getPixel(0, 0) == Color.BLACK && bitmap.getPixel(239, 159) == Color.BLACK) {
+                        "Retired lock exposed the previous surface contents"
+                    }
+                }
+            }
         }
         renderer.bindHolder(holder)
         holder.callbacks.surfaceCreated(holder)

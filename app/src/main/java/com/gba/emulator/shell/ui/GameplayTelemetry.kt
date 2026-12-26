@@ -45,6 +45,7 @@ internal data class GameplaySnapshot(
         with(presentation) {
             appendLine("Post gap ${timing(posted, gap.p95, gap.p99)} • Canvas lock ${timing(posted, lock.p95, lock.p99)} • " +
                 "draw + post incl. lock ${timing(posted, draw.p95, draw.p99)}")
+            appendLine("Identical pictures reused $reused")
             appendLine("Post gaps >50 ms $stalls • surface unavailable $unavailable • lock failures $failed • skipped $skipped")
         }
         appendLine("Last keypad transition to matching Canvas post (proxy) µs ${lastInputToPostMicros ?: "unavailable"}")
@@ -89,6 +90,7 @@ internal data class PresentationSummary(
     val posted: Long, val failed: Long, val unavailable: Long, val skipped: Long,
     val stalls: Long, val inputMicros: Long?,
     val gap: Percentiles, val lock: Percentiles, val draw: Percentiles,
+    val reused: Long = 0,
 )
 
 /** Never hold this monitor while touching the Surface, native runtime, audio or storage. */
@@ -98,6 +100,7 @@ internal class PresentationMeter(started: Long) {
     private var unavailable = 0L
     private var failed = 0L
     private var skipped = 0L
+    private var reused = 0L
     private var stalls = 0L
     private var inputMicros: Long? = null
     private val gap = TimingWindow()
@@ -105,6 +108,7 @@ internal class PresentationMeter(started: Long) {
     private val draw = TimingWindow()
 
     @Synchronized fun skip() { skipped++ }
+    @Synchronized fun reuse() { reused++ }
 
     @Synchronized fun record(result: PresentResult, now: Long, input: Long?, lockNs: Long, drawNs: Long) {
         when (result) {
@@ -124,7 +128,7 @@ internal class PresentationMeter(started: Long) {
 
     @Synchronized fun snapshot(now: Long) = PresentationSummary(
         posted, failed, unavailable, skipped, stalls + if (now - previous > STALL_NS) 1 else 0,
-        inputMicros, gap.summary(), lock.summary(), draw.summary(),
+        inputMicros, gap.summary(), lock.summary(), draw.summary(), reused,
     )
 }
 

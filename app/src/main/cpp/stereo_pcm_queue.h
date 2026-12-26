@@ -8,6 +8,65 @@
 #include <cmath>
 #include <cstring>
 
+// Sync fast-forward consumes 2, 3 or 4 input frames per output. Skipping
+// directly to each Nth frame folds high frequencies into the audible band.
+// This causal FIR runs only on the consumer and costs eight output samples
+// of group delay. Normal speed and Steady Music use the original copy path.
+class StereoDecimator {
+ public:
+  void reset() { factor_ = 0; }
+
+  void push(const std::int16_t* pair, std::size_t factor) {
+    if (factor != factor_) {
+      history_.fill({pair[0], pair[1]});
+      factor_ = factor;
+    }
+    newest_ = (newest_ + 1) & kMask;
+    history_[newest_] = {pair[0], pair[1]};
+  }
+
+  void output(std::int16_t* pair) const {
+    const auto* taps = factor_ == 2 ? kTwo : (factor_ == 3 ? kThree : kFour);
+    const auto middle = 8 * factor_;
+    // Symmetry halves the multiply count. Each full kernel has absolute
+    // coefficient sum <= 53240, so the accumulator fits signed 32 bits.
+    std::int32_t left = history_[(newest_ - middle) & kMask][0] * taps[middle];
+    std::int32_t right = history_[(newest_ - middle) & kMask][1] * taps[middle];
+    for (std::size_t i = 0; i < middle; ++i) {
+      const auto& a = history_[(newest_ - i) & kMask];
+      const auto& b = history_[(newest_ - 2 * middle + i) & kMask];
+      left += (a[0] + b[0]) * taps[i];
+      right += (a[1] + b[1]) * taps[i];
+    }
+    pair[0] = pcm(left);
+    pair[1] = pcm(right);
+  }
+
+ private:
+  static std::int16_t pcm(std::int32_t sum) {
+    const auto rounded = (sum + (sum < 0 ? -16384 : 16384)) / 32768;
+    return static_cast<std::int16_t>(std::clamp(rounded, -32768, 32767));
+  }
+
+  // First half through center of 16*N+1 Hamming-windowed sinc kernels.
+  // h[i] = sinc(0.8*(i-8*N)/N) * (0.54-0.46*cos(2*pi*i/(16*N))).
+  // Normalize and round to Q15, then adjust the center for unity DC gain.
+  static constexpr std::int16_t kTwo[] = {
+      50, 0, -81, -74, 110, 256, 0, -496, -413, 551, 1183, 0,
+      -2144, -1884, 2956, 9824, 13092};
+  static constexpr std::int16_t kThree[] = {
+      33, 15, -18, -54, -64, -20, 73, 159, 150, 0, -233, -383, -276,
+      118, 595, 789, 408, -497, -1430, -1634, -509, 1971, 5104, 7718, 8738};
+  static constexpr std::int16_t kFour[] = {
+      25, 16, 0, -21, -41, -49, -37, 0, 55, 107, 128, 94, 0, -131,
+      -248, -289, -207, 0, 276, 514, 592, 422, 0, -567, -1073, -1269,
+      -943, 0, 1479, 3241, 4916, 6117, 6554};
+  static constexpr std::size_t kMask = 127;
+  std::array<std::array<std::int16_t, 2>, kMask + 1> history_{};
+  std::size_t newest_ = 0;
+  std::size_t factor_ = 0;
+};
+
 // One producer and one consumer. Neither cursor is reset while a callback can use it.
 template <std::size_t CapacityFrames>
 class StereoPcmQueue {
@@ -64,7 +123,25 @@ class StereoPcmQueue {
       limit = static_cast<std::size_t>(std::min(
           static_cast<double>(CapacityFrames), std::ceil(static_cast<double>(wall_frames) * rate)));
     }
-    return dequeue(output, frames, rate, limit);
+    // After an empty callback the video producer can resume one batch
+    // at a time. Draining the first batch immediately leaves no cushion
+    // when the callback and video periods differ. Wait at most one
+    // video period (rounded to a callback) and release even a short tail.
+    // Keep reporting every silent frame via the usual dropout counters.
+    if (refill_ && rate == 1.0f && waited_ < kBatch &&
+        frames <= 2 * kBatch - waited_ && frames + kBatch <= CapacityFrames) {
+      const auto pending = write_pos_.load(std::memory_order_acquire) -
+                           read_pos_.load(std::memory_order_relaxed);
+      if (pending == 0) return {0, 0};
+      if (pending < frames + kBatch) {
+        waited_ += frames;
+        return {0, 0};
+      }
+    }
+    const auto result = dequeue(output, frames, rate, limit);
+    refill_ = result.frames == 0 && rate == 1.0f;
+    waited_ = 0;
+    return result;
   }
 
   // Only the callback can trim old samples, preserving ownership of the read cursor.
@@ -82,7 +159,9 @@ class StereoPcmQueue {
     read += discarded;
     rate = normalized_rate(rate);
 
+    if (discarded != 0) filter_.reset();
     if (rate == 1.0f) {
+      filter_.reset();
       const auto count = std::min(frames, write - read);
       const auto slot = read % CapacityFrames;
       const auto first = std::min(count, CapacityFrames - slot);
@@ -94,6 +173,22 @@ class StereoPcmQueue {
       return {count, discarded};
     }
 
+    if (rate == 2.0f || rate == 3.0f || rate == 4.0f) {
+      const auto factor = static_cast<std::size_t>(rate);
+      const auto count = std::min(frames, (write - read) / factor);
+      for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t j = 0; j < factor; ++j) {
+          filter_.push(samples_.data() + (read % CapacityFrames) * kChannels, factor);
+          ++read;
+        }
+        filter_.output(output + i * kChannels);
+      }
+      if (count < frames) filter_.reset();
+      read_pos_.store(read, std::memory_order_release);
+      return {count, discarded};
+    }
+
+    filter_.reset();
     std::size_t produced = 0;
     while (produced < frames) {
       const float phase = read_phase_ + rate;
@@ -129,6 +224,11 @@ class StereoPcmQueue {
   alignas(64) std::atomic<std::size_t> read_pos_{0};
   float read_phase_ = 0.0f;
   float previous_rate_ = 1.0f;
+  // ceil(280896 guest cycles / 512 cycles per stereo frame).
+  static constexpr std::size_t kBatch = 549;
+  bool refill_ = false;
+  std::size_t waited_ = 0;
+  StereoDecimator filter_;
   alignas(64) std::atomic<std::size_t> write_pos_{0};
 };
 
@@ -138,6 +238,24 @@ struct StereoDropouts {
   std::atomic<std::uint32_t> callbacks{0};
   std::atomic<std::uint32_t> frames{0};
 
+  // Smooth the edges of real PCM at an underrun, while keeping all missing
+  // samples silent. Carry recovery across callbacks smaller than 1 ms.
+  void finish_callback(std::int16_t* stereo, std::size_t produced, std::size_t requested) {
+    constexpr std::size_t kRamp = 32;
+    const auto ramp_in = std::min(recovery_, produced);
+    for (std::size_t i = 0; i < ramp_in; ++i) {
+      scale(stereo + 2 * i, static_cast<int>(kRamp + 1 - recovery_));
+      --recovery_;
+    }
+    if (produced < requested) {
+      for (std::size_t i = 0; i < std::min(kRamp, produced); ++i) {
+        scale(stereo + 2 * (produced - 1 - i), static_cast<int>(i));
+      }
+      recovery_ = kRamp;
+      fill_missing(stereo, produced, requested);
+    }
+  }
+
   void fill_missing(std::int16_t* stereo, std::size_t produced, std::size_t requested) {
     if (produced >= requested) return;
     const auto missing = requested - produced;
@@ -145,4 +263,11 @@ struct StereoDropouts {
     frames.fetch_add(static_cast<std::uint32_t>(missing), std::memory_order_relaxed);
     callbacks.fetch_add(1, std::memory_order_relaxed);
   }
+
+ private:
+  static void scale(std::int16_t* pair, int gain) {
+    pair[0] = static_cast<std::int16_t>(pair[0] * gain / 32);
+    pair[1] = static_cast<std::int16_t>(pair[1] * gain / 32);
+  }
+  std::size_t recovery_ = 0;
 };

@@ -41,7 +41,7 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
       trim_events.fetch_add(1, std::memory_order_relaxed);
       trimmed_frames.fetch_add(static_cast<std::uint32_t>(read.discarded), std::memory_order_relaxed);
     }
-    dropouts.fill_missing(out, read.frames, frames);
+    dropouts.finish_callback(out, read.frames, frames);
     // Only this stream's callback writes these counters. Never lock or log on this thread.
     const auto ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - started).count());

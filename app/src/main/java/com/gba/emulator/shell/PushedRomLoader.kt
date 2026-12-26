@@ -17,13 +17,21 @@ object PushedRomLoader {
         return file.isFile && file.length() > 0L
     }
 
-    fun load(context: Context): Result<RomLoader.LoadedRom> {
-        val file = cacheRomFile(context)
+    fun load(context: Context): Result<RomLoader.LoadedRom> = loadFile(cacheRomFile(context))
+
+    internal fun loadFile(file: File): Result<RomLoader.LoadedRom> {
         if (!file.isFile) {
             return Result.failure(IOException("No pushed ROM at ${file.absolutePath}"))
         }
         return try {
-            val bytes = file.readBytes()
+            val size = file.length()
+            if (size > RomLoader.MAX_ROM_BYTES) {
+                throw IOException(RomValidator.ValidationError.TooLarge(RomLoader.MAX_ROM_BYTES / (1024 * 1024)).message)
+            }
+            // A push may still be writing. Enforce the cap on the stream too.
+            val bytes = file.inputStream().use { input ->
+                with(RomLoader) { input.readBytesUpTo(MAX_ROM_BYTES, size) }
+            }
             RomValidator.validate(bytes).map { validation ->
                 RomLoader.LoadedRom(
                     bytes = bytes,

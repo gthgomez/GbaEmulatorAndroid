@@ -3,7 +3,9 @@ package com.gba.emulator.shell
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import com.gba.emulator.shell.ui.GameViewportSurfaceController
+import com.gba.emulator.shell.ui.Rgb565Framebuffer
 
 /** Measures software drawing separately from Surface locking, pacing and scan-out. */
 internal fun checkViewportDrawing(): String {
@@ -73,9 +75,69 @@ internal fun checkViewportDrawing(): String {
         val plainB = measure(false)
         read()
         check(observed.contentEquals(original)) { "Turning LCD off left stale pixels" }
+        checkPackedColors(renderer)
+        checkFractionalViewport(renderer)
         return "software4x ns plain=$plainA,$plainB lcd=$lcdA,$lcdB changed=$darkened"
     } finally {
         renderer.close()
+        target.recycle()
+    }
+}
+
+// Exercise every RGB565 value and verify that a later upload cannot change a thumbnail.
+private fun checkPackedColors(renderer: GameViewportSurfaceController) {
+    val pixels = ShortArray(240 * 160)
+    val live = IntArray(pixels.size)
+    val preview = IntArray(pixels.size)
+    for (start in listOf(0, 32768)) {
+        for (index in pixels.indices) pixels[index] = (start + index).toShort()
+        renderer.prepareBitmap(pixels).getPixels(live, 0, 240, 0, 0, 240, 160)
+        val thumbnail = Rgb565Framebuffer.toImageBitmap(pixels).asAndroidBitmap()
+        try {
+            pixels.fill(0)
+            renderer.prepareBitmap(pixels)
+            thumbnail.getPixels(preview, 0, 240, 0, 0, 240, 160)
+            check(preview.contentEquals(live)) { "RGB565 game and thumbnail disagree" }
+            if (start == 0) {
+                check(preview[0] == Color.BLACK && preview[31] == Color.BLUE && preview[2016] == Color.GREEN)
+            } else {
+                check(preview[0xf800 - start] == Color.RED && preview[0xffff - start] == Color.WHITE)
+            }
+        } finally {
+            thumbnail.recycle()
+        }
+    }
+}
+
+private fun checkFractionalViewport(renderer: GameViewportSurfaceController) {
+    val frame = renderer.prepareBitmap(ShortArray(240 * 160) { 0xffff.toShort() })
+    // Width limits the image to 607 x 404.67. Round to 405 and center it.
+    val target = Bitmap.createBitmap(607, 461, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(target)
+    try {
+        renderer.integerScale = false
+        for (filter in listOf(false, true, false)) {
+            renderer.lcdFilter = filter
+            renderer.drawFrame(canvas, frame, target.width, target.height)
+            for (y in 0 until target.height) {
+                val line = y - 28
+                fun guestRow(at: Int) = (2 * at + 1) * 160 / (2 * 405)
+                for (x in intArrayOf(0, 303, 606)) {
+                    val pixel = target.getPixel(x, y)
+                    val expectedBand = filter && line in 0 until 405 && guestRow(line) != guestRow(line + 1)
+                    val correct = when {
+                        line !in 0 until 405 -> pixel == Color.BLACK
+                        expectedBand -> Color.red(pixel) in 206..208 && Color.green(pixel) in 206..208 &&
+                            Color.blue(pixel) in 206..208 && Color.alpha(pixel) == 255
+                        else -> pixel == Color.WHITE
+                    }
+                    check(correct) {
+                        "Fractional viewport at $x,$y line=$line lcd=$filter band=$expectedBand pixel=${pixel.toUInt().toString(16)}"
+                    }
+                }
+            }
+        }
+    } finally {
         target.recycle()
     }
 }

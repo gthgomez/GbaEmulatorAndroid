@@ -107,6 +107,7 @@ object GbaRuntimeBridge {
     external fun nativeReset(handle: Long): Int
     external fun nativeLoadRom(handle: Long, rom: ByteArray): Int
     external fun nativeSupportsRtcSeed(): Boolean
+    external fun nativeSupportsNarrowEeprom(): Boolean
     private external fun nativeLoadRomAt(handle: Long, rom: ByteArray, calendar: ByteArray): Int
     external fun nativeSetButtonMask(handle: Long, pressedMask: Int): Int
     external fun nativeSeedDemoEnvironment(handle: Long): Int

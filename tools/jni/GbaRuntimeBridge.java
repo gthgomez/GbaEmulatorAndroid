@@ -19,6 +19,7 @@ final class GbaRuntimeBridge {
     private static native int nativeDrainAudioBatch(long handle, short[] output);
     private static native long nativeSessionStateHash(long handle);
     private static native String nativeEngineIdentity();
+    private static native String[] nativeGetCartridgeMetadata(long handle);
 
     private static void require(boolean test, String message) {
         if (!test) throw new AssertionError(message);
@@ -67,6 +68,28 @@ final class GbaRuntimeBridge {
             require(nativeLoadRomAt(handle, rom, first) == 0 &&
                 nativeSessionStateHash(handle) == initial, "same ROM and clock replay");
             System.out.println("RTC seed supported=" + nativeSupportsRtcSeed() + " checks passed");
+        } finally {
+            nativeDestroy(handle);
+        }
+    }
+
+    private static void checkCartridgeBoundaries() {
+        long handle = nativeCreate();
+        require(handle != 0, "metadata runtime");
+        try {
+            byte[] image = new byte[512];
+            byte[] title = {65, -1, 13, 32, 0, 66};
+            System.arraycopy(title, 0, image, 0xa0, title.length);
+            image[0xb2] = (byte) 0x96;
+            int sum = 0x19;
+            for (int i = 0xa0; i < 0xbd; i++) sum += image[i] & 255;
+            image[0xbd] = (byte) -sum;
+            require(nativeLoadRom(handle, image) == 0, "load unusual title");
+            require("A??".equals(nativeGetCartridgeMetadata(handle)[0]), "safe ASCII metadata");
+            long hash = nativeSessionStateHash(handle);
+            byte[] over = new byte[32 * 1024 * 1024 + 2];
+            require(nativeLoadRom(handle, over) == 2, "oversized replacement");
+            require(nativeSessionStateHash(handle) == hash, "active game changed on failed load");
         } finally {
             nativeDestroy(handle);
         }
@@ -168,6 +191,7 @@ final class GbaRuntimeBridge {
         System.loadLibrary("bridge");
         System.out.println(nativeEngineIdentity());
         clockBoot();
+        checkCartridgeBoundaries();
         boundedStart();
         require(replay(true, 180) == replay(true, 180), "divergent replay");
         require(replay(false, 30) == replay(false, 30), "divergent silence control");
