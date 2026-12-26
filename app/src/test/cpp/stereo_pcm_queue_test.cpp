@@ -67,6 +67,42 @@ void test_fractional_rate_and_latency_limit() {
          "only the consumer discards old samples to limit latency");
 }
 
+void test_stereo_reserve() {
+  StereoReserve reserve;
+  std::array<std::int16_t, 1098> batch{};
+  for (int i = 0; i < 549; ++i) {
+    batch[i * 2] = static_cast<std::int16_t>((i % 109) * 400 - 20000);
+    batch[i * 2 + 1] = static_cast<std::int16_t>(20000 - (i % 109) * 400);
+  }
+  expect(reserve.extend(batch.data(), 549, 0, false) == 0, "accelerated Sync stays exact");
+  expect(reserve.extend(batch.data(), 549, 850, true) == 0, "healthy queue stays exact");
+  expect(reserve.extend(batch.data(), 547, 0, true) == 0, "partial batch stays exact");
+  for (const auto count : {548u, 549u}) {
+    const auto extra = reserve.extend(batch.data(), count, 500, true);
+    expect(extra == 109, "find one matching stereo period");
+    for (std::size_t i = 0; i < 2 * (count + extra); ++i) {
+      expect(reserve.samples()[i] == batch[i % 218], "loop preserves stereo waveform and pitch");
+    }
+  }
+  // 55 guest fps, close to the observed 1x workload. Fixed 96-frame
+  // output callbacks with the same 32,768 Hz device clock for both runs.
+  for (const bool adapt : {false, true}) {
+    std::size_t pending = 1098, missing = 0, extended = 0;
+    for (int i = 0; i < 600; ++i) {
+      const auto extra = reserve.extend(batch.data(), 548, pending, adapt);
+      extended += extra;
+      pending += 548 + extra;
+      const auto calls = (i + 1) * 32768 / (55 * 96) - i * 32768 / (55 * 96);
+      const auto requested = static_cast<std::size_t>(calls * 96);
+      missing += requested - std::min(pending, requested);
+      pending -= std::min(pending, requested);
+      expect(pending < 2 * 549, "bounded reserve");
+    }
+    expect(adapt ? missing == 0 && extended > 0 : missing > 20000 && extended == 0,
+           "low queue overlap closes the measured throughput gap");
+  }
+}
+
 void test_live_sync_upshift() {
   // A 96-frame callback repeats roughly six times per GBA frame. A cold
   // switch to 4x would need 2304 frames even before a late first batch.
@@ -479,6 +515,7 @@ int main() {
   test_dropout_edges();
   test_concurrent_stereo_order();
   test_callback_starvation();
+  test_stereo_reserve();
   test_live_sync_upshift();
   test_steady_trim_crossfade();
   test_rate_change_bounds_old_pcm_once();

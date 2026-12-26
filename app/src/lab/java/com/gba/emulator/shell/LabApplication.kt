@@ -94,6 +94,7 @@ internal class LabApplication : Application(), Application.ActivityLifecycleCall
                             .put("underruns", it.underruns).put("overflows", it.overflows)
                         it.audio?.let { stream ->
                             metrics.put("callbacks", stream.callbackCount).put("stream", stream.stream)
+                                .put("stretched", stream.stretchFrames)
                                 .put("trims", stream.trimEvents)
                                 .put("missing", stream.underrunFrames).put("trimmed", stream.trimmedFrames)
                                 .put("dropped", stream.droppedFrames).put("queued", stream.queuedFrames)

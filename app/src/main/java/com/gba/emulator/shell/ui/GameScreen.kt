@@ -275,7 +275,7 @@ internal fun GameScreen(
             loopActive = true
             val returned = try {
                 withContext(emulation) {
-                    GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context))
+                    GameplayLoop(session, viewportController, audioEngine, PlaytestDataLogger(context), context.applicationContext)
                         .run(
                             restartGeneration, { controls }, keypad,
                             reportSaveError = { error ->

@@ -592,7 +592,7 @@ Java_com_gba_emulator_shell_ApuAudioEngine_nativePlaybackUnderruns(JNIEnv*, jobj
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_gba_emulator_shell_ApuAudioEngine_nativeMetrics(JNIEnv* env, jobject, jlong owner) {
-  constexpr jsize kFields = 11;
+  constexpr jsize kFields = 12;
   jlongArray result = env->NewLongArray(kFields);
   if (result == nullptr) {
     return nullptr;
@@ -604,7 +604,7 @@ Java_com_gba_emulator_shell_ApuAudioEngine_nativeMetrics(JNIEnv* env, jobject, j
       static_cast<jlong>(stats.overflow_events), static_cast<jlong>(stats.dropped_frames),
       static_cast<jlong>(stats.trim_events), static_cast<jlong>(stats.trimmed_frames),
       static_cast<jlong>(stats.callback_count), static_cast<jlong>(stats.max_callback_ns),
-      static_cast<jlong>(stats.buffer_frames)};
+      static_cast<jlong>(stats.buffer_frames), static_cast<jlong>(stats.stretch_frames)};
   env->SetLongArrayRegion(result, 0, kFields, values);
   return result;
 }
