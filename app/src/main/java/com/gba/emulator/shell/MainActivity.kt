@@ -86,11 +86,11 @@ class MainActivity : ComponentActivity() {
                     if (BuildConfig.DEBUG && session.loadedRom == null && PushedRomLoader.hasPushedRom(context)) {
                         withContext(Dispatchers.IO) {
                             PushedRomLoader.load(context).mapCatching { loaded ->
-                                check(session.loadRom(loaded) == GbaRuntimeBridge.RuntimeStatus.Ok)
+                                check(session.loadDebugProbe(loaded)) { "Debug probe skipped" }
                                 loaded
                             }
                         }.onSuccess { loaded ->
-                            route = AppRoute.Play(loaded.title)
+                            if (session.loadedRom === loaded) route = AppRoute.Play(loaded.title)
                         }.onFailure { error ->
                             Log.w("FlowframeEmu", "Could not load debug ROM", error)
                         }

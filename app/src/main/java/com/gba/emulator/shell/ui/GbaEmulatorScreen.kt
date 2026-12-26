@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gba.emulator.shell.BridgeSelfTest
 import com.gba.emulator.shell.BuildConfig
+import com.gba.emulator.shell.CartridgeMetadata
 import com.gba.emulator.shell.EmulatorSession
 import com.gba.emulator.shell.GbaRuntimeBridge
 import com.gba.emulator.shell.PersistenceSelfTest
@@ -95,13 +96,15 @@ fun GbaEmulatorScreen(
     }
 
     var running by remember { mutableStateOf(false) }
-    val initialName = session.loadedRom?.displayName?.substringBeforeLast('.') ?: "game"
+    val initialName = session.loadedRom?.backupStem ?: "game"
     var romLoaded by remember { mutableStateOf(session.loadedRom != null) }
     var recoveryRomSha by rememberSaveable {
         mutableStateOf(session.recoverableRomSha256 ?: session.loadedRom?.sha256)
     }
     var damagedRomSha by rememberSaveable { mutableStateOf(session.recoverableRomSha256) }
     var lastMetadata by remember { mutableStateOf(session.getCartridgeMetadata()) }
+    var snapshotsAvailable by remember { mutableStateOf(session.snapshotsAvailable()) }
+    val hasCartridge = romLoaded && lastMetadata?.saveType.hasStorage()
     var suggestedSaveName by remember { mutableStateOf("$initialName.gbsv") }
     var suggestedStateName by remember { mutableStateOf("$initialName.gbss") }
     var confirmLegacyImport by remember { mutableStateOf(false) }
@@ -119,10 +122,17 @@ fun GbaEmulatorScreen(
         romLoaded = true
         recoveryRomSha = loaded.sha256
         damagedRomSha = null
-        val baseName = loaded.displayName.substringBeforeLast('.').ifEmpty { "game" }
+        val baseName = loaded.backupStem
         suggestedSaveName = "$baseName.gbsv"
         suggestedStateName = "$baseName.gbss"
         lastMetadata = session.getCartridgeMetadata()
+        snapshotsAvailable = session.snapshotsAvailable()
+        val hint = loaded.validation.saveTypeHint
+        if (hint != RomValidator.SaveTypeHint.None) {
+            saveNotice(hint, lastMetadata?.saveType)?.let { notice ->
+                android.widget.Toast.makeText(context, notice, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         val saveHint = saveHintLabels[loaded.validation.saveTypeHint] ?: loaded.validation.saveTypeHint.name
         statusText = context.getString(
             R.string.status_rom_loaded,
@@ -256,6 +266,18 @@ fun GbaEmulatorScreen(
         }
     }
 
+    // Discard an unconfirmed file on recreation. Never put save contents into a Bundle.
+    var pendingEeprom by remember { mutableStateOf<EmulatorSession.SaveDocument?>(null) }
+
+    fun showImportResult(status: GbaRuntimeBridge.PersistenceStatus, bytes: ByteArray) {
+        statusText = if (status == GbaRuntimeBridge.PersistenceStatus.Ok) {
+            framebufferBitmap = null
+            saveImportedFormat.format(bytes.size, SaveRepository.sha256Hex(bytes))
+        } else {
+            persistenceImportFailedFormat.format(status.name)
+        }
+    }
+
     fun importCartridgeDocument(uri: Uri?, legacyRaw: Boolean) {
         val id = takeTransferGame(uri) ?: return
         if (uri == null) return
@@ -266,15 +288,20 @@ fun GbaEmulatorScreen(
                     SaveRepository.read(context, uri, SaveRepository.Kind.Cartridge).mapCatching { bytes ->
                         // A provider can return after rotation, cancellation or a ROM switch.
                         ensureActive()
-                        session.importCartridgeSaveFile(bytes, legacyRaw, expectedRomSha256 = id) to bytes
+                        val small = legacyRaw && bytes.size == 512 &&
+                            session.getCartridgeMetadata()?.saveType == CartridgeMetadata.SaveType.Eeprom8k
+                        val status = if (small) null else {
+                            session.importCartridgeSaveFile(bytes, legacyRaw, expectedRomSha256 = id)
+                        }
+                        status to bytes
                     }
                 }
                 imported.fold(
                     onSuccess = { (status, bytes) ->
-                        statusText = if (status == GbaRuntimeBridge.PersistenceStatus.Ok) {
-                            saveImportedFormat.format(bytes.size, SaveRepository.sha256Hex(bytes))
+                        if (status == null) {
+                            pendingEeprom = EmulatorSession.SaveDocument(id, bytes)
                         } else {
-                            persistenceImportFailedFormat.format(status.name)
+                            showImportResult(status, bytes)
                         }
                     },
                     onFailure = { error ->
@@ -297,7 +324,11 @@ fun GbaEmulatorScreen(
         AlertDialog(
             onDismissRequest = { confirmLegacyImport = false },
             title = { Text("Import legacy cartridge save") },
-            text = { Text("Raw .sav files contain only cartridge data. Select a save for the current ROM.") },
+            text = {
+                Text("Selected game · ${session.loadedRom?.edition.orEmpty()}\n" +
+                    "Raw .sav files have no game ID. A save from another version can be the " +
+                    "same size and replace your progress. Choose only a matching save.")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmLegacyImport = false
@@ -307,6 +338,41 @@ fun GbaEmulatorScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmLegacyImport = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingEeprom?.let { staged ->
+        AlertDialog(
+            onDismissRequest = { pendingEeprom = null },
+            title = { Text("Import 512-byte EEPROM save?") },
+            text = {
+                Text("Game ID ${staged.romSha256.take(8)} uses an 8 KiB save file. " +
+                    "Only continue if this is a complete 512-byte save for this game. " +
+                    "A damaged file can also be this size. The rest of the save must be blank.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingEeprom = null
+                    scope.launch {
+                        running = true
+                        try {
+                            val status = withContext(Dispatchers.IO) {
+                                ensureActive()
+                                session.importCartridgeSaveFile(staged.bytes, legacyRaw = true,
+                                    expectedRomSha256 = staged.romSha256, confirmSmallEeprom = true)
+                            }
+                            showImportResult(status, staged.bytes)
+                        } catch (error: java.io.IOException) {
+                            statusText = persistenceIoFailedFormat.format(error.message ?: "unknown")
+                        } finally {
+                            running = false
+                        }
+                    }
+                }) { Text("Import 512 bytes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEeprom = null }) { Text("Cancel") }
             },
         )
     }
@@ -535,10 +601,18 @@ fun GbaEmulatorScreen(
                     val action = if (session.isStopped) "Review stop" else "Resume"
                     Text("$action · ${session.loadedRom?.displayName?.substringBeforeLast('.') ?: lastMetadata?.title}")
                 }
+                session.loadedRom?.let { game ->
+                    Text(game.edition, style = MaterialTheme.typography.labelMedium)
+                    saveNotice(game.validation.saveTypeHint, lastMetadata?.saveType)?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 lastMetadata?.let { metadata ->
+                    val noMarker = session.loadedRom?.validation?.saveTypeHint == RomValidator.SaveTypeHint.None
+                    val label = if (noMarker && !hasCartridge) R.string.save_type_none else saveTypeLabelRes(metadata.saveType)
                     Text(
                         stringResource(R.string.status_rom_metadata, metadata.title, metadata.gameCode,
-                            metadata.makerCode, stringResource(saveTypeLabelRes(metadata.saveType))),
+                            metadata.makerCode, stringResource(label)),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -574,7 +648,10 @@ fun GbaEmulatorScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    StateSlotsButton(session = session, enabled = romLoaded && !running) { onResumePlay() }
+                    StateSlotsButton(session = session, enabled = snapshotsAvailable && !running) { onResumePlay() }
+                    if (romLoaded && !snapshotsAvailable) {
+                        Text("This engine cannot restore snapshots for this cartridge. Use the game's Save menu and export a cartridge backup.")
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -589,14 +666,15 @@ fun GbaEmulatorScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Verified backups for the loaded ROM",
+                                text = if (romLoaded && !hasCartridge) "Cartridge saving unavailable"
+                                    else "Verified backups for the loaded ROM",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             IconButton(
-                                enabled = romLoaded && !running,
+                                enabled = hasCartridge && !running,
                                 onClick = {
                                     transferRom = session.loadedRom?.sha256
                                     exportSaveLauncher.launch(suggestedSaveName)
@@ -609,7 +687,7 @@ fun GbaEmulatorScreen(
                                 )
                             }
                             IconButton(
-                                enabled = romLoaded && !running,
+                                enabled = hasCartridge && !running,
                                 onClick = {
                                     transferRom = session.loadedRom?.sha256
                                     importSaveLauncher.launch(arrayOf("application/octet-stream", "*/*"))
@@ -624,7 +702,7 @@ fun GbaEmulatorScreen(
                         }
                     }
 
-                    TextButton(enabled = romLoaded && !running, onClick = { confirmLegacyImport = true }) {
+                    TextButton(enabled = hasCartridge && !running, onClick = { confirmLegacyImport = true }) {
                         Text("Import legacy .sav")
                     }
 
@@ -677,7 +755,7 @@ fun GbaEmulatorScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             IconButton(
-                                enabled = romLoaded && !running,
+                                enabled = snapshotsAvailable && !running,
                                 onClick = {
                                     transferRom = session.loadedRom?.sha256
                                     exportSaveStateLauncher.launch(suggestedStateName)
@@ -690,7 +768,7 @@ fun GbaEmulatorScreen(
                                 )
                             }
                             IconButton(
-                                enabled = romLoaded && !running,
+                                enabled = snapshotsAvailable && !running,
                                 onClick = {
                                     transferRom = session.loadedRom?.sha256
                                     importSaveStateLauncher.launch(arrayOf("application/octet-stream", "*/*"))

@@ -74,4 +74,16 @@ if (( audio_status != 0 )); then
     echo 'Oboe playback verification failed' >&2
     exit "$audio_status"
 fi
+# Verify side-by-side installation and a fresh, separate application data
+# directory using the exact bytes of the development preview on the hosted AVD.
+preview="$RUNNER_TEMP/preview/Flowframe-Preview.apk"
+if [[ -f "$preview" && "${1:-}" == --upgrade ]]; then
+    [[ "${GITHUB_ACTIONS:-}" == true && "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+    adb install "$preview"
+    package=com.gba.emulator.shell.debug.preview
+    path="$(adb shell pm path "$package" | tr -d '\r')"
+    [[ "$path" =~ ^package:/data/app/[a-zA-Z0-9._~=/+-]+/base\.apk$ ]]
+    adb exec-out cat "${path#package:}" | cmp "$preview" -
+    GBA_ISOLATED_PREVIEW=1 python3 tools/check-emulator-process-save.py 2>&1 | tee "$qualification_dir/preview-results.txt"
+fi
 exit "$lifecycle_status"

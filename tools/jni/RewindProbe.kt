@@ -65,11 +65,35 @@ fun main(args: Array<String>) {
     }
     try {
         println(GbaRuntimeBridge.nativeEngineIdentity())
-        val large = cart(game.bytes.copyOf(2 * 1024 * 1024 + 4))
-        load(large)
-        check(!session.timeline(large.sha256).canRewind)
-        check(runCatching { session.configureRewind(large.sha256, true) }
-            .exceptionOrNull() is IllegalArgumentException)
+        if (GbaRuntimeBridge.nativeSupportsSharedRewind()) {
+            for (mib in listOf(16, 32)) {
+                val large = cart(SyntheticRom.buildPersistenceTestRom().copyOf(mib * 1024 * 1024).apply {
+                    "FLASH1M_V".toByteArray().copyInto(this, 0xC0)
+                    this[lastIndex] = 0x55
+                })
+                load(large)
+                check(session.getCartridgeMetadata()?.saveType == CartridgeMetadata.SaveType.Flash128k)
+                val key = large.sha256
+                check(session.timeline(key).canRewind)
+                session.configureRewind(key, true)
+                repeat(120) { check(checkNotNull(session.stepGameplayFrame(pixels, audio)).frame.frameComplete) }
+                check(session.timeline(key).count == 1) { session.timeline(key).warning ?: "Missing point" }
+                val captured = state()
+                check(session.setButtonMask(1) == GbaRuntimeBridge.RuntimeStatus.Ok)
+                check(checkNotNull(session.stepGameplayFrame(pixels, audio)).frame.frameComplete)
+                session.rewindFrames(key, 1)
+                check(session.timeline(key).count == 0 && state().contentEquals(captured))
+                check(session.setButtonMask(2) == GbaRuntimeBridge.RuntimeStatus.Ok)
+                check(checkNotNull(session.stepGameplayFrame(pixels, audio)).frame.frameComplete)
+                println("Verified $mib MiB Flash rewind and resumed play")
+            }
+        } else {
+            val large = cart(game.bytes.copyOf(2 * 1024 * 1024 + 4))
+            load(large)
+            check(!session.timeline(large.sha256).canRewind)
+            check(runCatching { session.configureRewind(large.sha256, true) }
+                .exceptionOrNull() is IllegalArgumentException)
+        }
         load(game)
         state()
         session.configureRewind(sha, true)
@@ -119,6 +143,17 @@ fun main(args: Array<String>) {
         check(before.contentEquals(state()))
         points(1)
         writer.write(id, disk, competing)
+
+        // The clean-save fast path after pausing must not skip the guard.
+        session.flushCartridgeSave().getOrThrow()
+        val clean = checkNotNull(store.read(id))
+        writer.write(id, competing, clean)
+        check(runCatching { session.rewindFrames(sha, 1) }.exceptionOrNull() is IOException)
+        check(competing.contentEquals(store.read(id)))
+        check(before.contentEquals(state()))
+        points(1)
+        writer.write(id, clean, competing)
+        println("Verified dirty and clean rewind conflicts preserve the session and history")
 
         val other = cart(game.bytes.copyOf(game.bytes.size + 4))
         load(other)

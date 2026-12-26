@@ -11,6 +11,8 @@ import uuid
 
 
 PACKAGE = "com.gba.emulator.shell.debug"
+if os.environ.get("GBA_ISOLATED_PREVIEW") == "1":
+    PACKAGE += ".preview"
 FIXTURE = "cache/rom-smoke.gba"
 
 
@@ -36,10 +38,27 @@ def cartridge(tag):
         struct.pack_into("<II", rom, literal, address, value)
         offset = literal - (len(code) * 4 + 8)
         code.extend([0xE59F2000 | offset, 0xE59F3000 | offset, store])
+    # Boot 1 holds a static picture. On the second launch the verified
+    # battery marker selects a moving Mode 3 test. Keep the same sound workload.
+    code.append(0xE3510062)  # cmp r1, #0x62
+    code.append(0x0A000000 | ((0x140 - len(code) * 4 - 8) // 4))  # beq moving
     # The locked scheduler advances after an ARM branch to its own address.
     # A NOP and a branch back to it keep both revisions inside the wait loop.
     code.extend([0xE1A00000, 0xEAFFFFFD])
     struct.pack_into(f"<{len(code)}I", rom, 0, *code)
+    # Change a dim, eight-row strip once per VBlank. This forces the full
+    # presentation path without rapidly flashing the entire screen.
+    moving = [
+        0xE59F2038,                          # ldr r2, [pc, #56] (VCOUNT)
+        0xE1D250B0, 0xE35500A0, 0x1AFFFFFC,  # wait for line 160
+        0xE3A06406, 0xE3A07D1E,              # r6 = VRAM, r7 = 1920
+        0xE2844001, 0xE204400F,              # next red value
+        0xE0C640B2, 0xE2577001, 0x1AFFFFFC,  # strh and advance, until done
+        0xE1D250B0, 0xE35500A0, 0x0AFFFFFC,  # wait until past line 160
+        0xEAFFFFF1,                          # back to line wait
+    ]
+    struct.pack_into(f"<{len(moving)}I", rom, 0x140, *moving)
+    struct.pack_into("<I", rom, 0x180, 0x04000006)
     rom[0xA0:0xAA] = b"DEATHPROBE"
     rom[0xAC:0xB3] = b"QAP101\x96"
     rom[0xBD] = (-0x19 - sum(rom[0xA0:0xBD])) & 0xFF
@@ -63,6 +82,28 @@ def verify_recovery(shell, sha, original):
         else:
             raise RuntimeError(f"No {kind} recovery copy matches the first verified SRAM envelope")
         print(f"Verified {kind} backup sha256={hashlib.sha256(original).hexdigest()}", flush=True)
+
+
+def wait_for_stop(shell, pid, timeout=5.0):
+    """Allow the killed PID to disappear. Never accept a restart or an ADB error."""
+    end = time.monotonic() + timeout
+    polls = 0
+    while True:
+        result = shell("pidof", PACKAGE, check=False)
+        found = result.stdout.strip()
+        if result.stderr:
+            raise RuntimeError(f"pidof diagnostic during stop: {result.stderr!r}")
+        if result.returncode == 1 and not found:
+            print(f"Verified exit of pid={pid} after {polls} pending observations", flush=True)
+            return
+        if result.returncode != 0 or not found:
+            raise RuntimeError(f"Could not verify process exit (pidof returned {result.returncode})")
+        if found != pid.encode("ascii"):
+            raise RuntimeError(f"Unexpected process after force-stop: {found!r}")
+        if time.monotonic() >= end:
+            raise RuntimeError(f"The target process {pid} survived the requested stop")
+        polls += 1
+        time.sleep(0.1)
 
 
 def main():
@@ -116,16 +157,23 @@ def main():
             if not pid.isdecimal() or pid in pids:
                 raise RuntimeError(f"Expected a fresh target process, got {pid!r}")
             pids.append(pid)
-            deadline = time.monotonic() + 75
+            # Keep the preview running past cold-start composition. Save
+            # probes on the ordinary packages retain their original scope.
+            preview = PACKAGE.endswith(".preview")
+            deadline = time.monotonic() + (150 if preview else 75)
             while time.monotonic() < deadline:
                 log = shell("logcat", "-d", "--pid", pid, "-s", "FlowframeEmu:I").stdout.decode(errors="replace")
                 frames = [line for line in log.splitlines() if "gameplay completed=" in line]
-                if frames:
+                if preview and any("gameplay completed=600 " in line for line in frames):
+                    for line in frames:
+                        print(line, flush=True)
+                    break
+                if not preview and frames:
                     print(frames[-1], flush=True)
                     break
                 time.sleep(0.5)
             else:
-                raise RuntimeError(f"Gameplay never reported a completed batch in pid {pid}. "
+                raise RuntimeError(f"Gameplay never reached the requested frame count in pid {pid}. "
                                    f"App log:\n{log[-3000:]}")
             shell("input", "keyevent", "KEYCODE_HOME")
             deadline = time.monotonic() + 15
@@ -139,6 +187,13 @@ def main():
             if (raw[:8] != struct.pack(">II", 0x47425331, 1) or raw[8:72] != sha.encode() or
                     raw[72:104] != hashlib.sha256(raw[104:]).digest()):
                 raise RuntimeError("Persisted ROM identity, SRAM type, or payload checksum disagrees")
+            if preview:
+                # Stop-time metrics include intentional silence and the first
+                # producer write. Only log this stream's numeric startup fields.
+                audio = shell("logcat", "-d", "--pid", pid, "-s", "GbaApuAudio:D").stdout.decode(errors="replace")
+                for entry in audio.splitlines():
+                    if "audio startup: first_enqueue_ns=" in entry:
+                        print(entry, flush=True)
             if marker == 0x31:
                 original = raw
             else:
@@ -148,8 +203,7 @@ def main():
                 verify_recovery(shell, sha, original)
             print(f"pid={pid} guest_marker={marker:#x} save_sha256={hashlib.sha256(raw).hexdigest()}", flush=True)
             shell("am", "force-stop", PACKAGE)
-            if shell("pidof", PACKAGE, check=False).stdout.strip():
-                raise RuntimeError("The target process survived the requested stop")
+            wait_for_stop(shell, pid)
         print("PASS: two cold processes, two guest-written markers, two verified SRAM files and matching backups")
     finally:
         if shell("run-as", PACKAGE, "cat", FIXTURE, check=False).stdout == rom:

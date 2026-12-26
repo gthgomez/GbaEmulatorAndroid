@@ -105,8 +105,13 @@ object GbaRuntimeBridge {
     external fun nativeCreate(): Long
     external fun nativeDestroy(handle: Long)
     external fun nativeReset(handle: Long): Int
+    external fun nativeSupportsSharedRewind(): Boolean
+    external fun nativeClearRewind(handle: Long)
+    external fun nativeCaptureRewind(handle: Long): Int
+    external fun nativeRestoreRewind(handle: Long, steps: Int): Boolean
     external fun nativeLoadRom(handle: Long, rom: ByteArray): Int
     external fun nativeSupportsRtcSeed(): Boolean
+    external fun nativeSupportsNarrowEeprom(): Boolean
     private external fun nativeLoadRomAt(handle: Long, rom: ByteArray, calendar: ByteArray): Int
     external fun nativeSetButtonMask(handle: Long, pressedMask: Int): Int
     external fun nativeSeedDemoEnvironment(handle: Long): Int

@@ -4,8 +4,25 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.gba.emulator.shell.GbaRuntimeBridge
+import java.nio.ShortBuffer
 
 object Rgb565Framebuffer {
+    internal fun create() = Bitmap.createBitmap(
+        GbaRuntimeBridge.SCREEN_WIDTH,
+        GbaRuntimeBridge.SCREEN_HEIGHT,
+        Bitmap.Config.RGB_565,
+    )
+
+    // JNI already expanded GBA green to six bits. Keep the exact same packed
+    // samples in gameplay, previews and save thumbnails, including full white.
+    internal fun upload(bitmap: Bitmap, pixels: ShortArray): Bitmap {
+        require(pixels.size == GbaRuntimeBridge.FRAMEBUFFER_PIXELS) {
+            "expected ${GbaRuntimeBridge.FRAMEBUFFER_PIXELS} pixels, got ${pixels.size}"
+        }
+        bitmap.copyPixelsFromBuffer(ShortBuffer.wrap(pixels))
+        return bitmap
+    }
+
     fun toImageBitmap(rgb565Pixels: ShortArray): ImageBitmap =
         FramebufferPresenter().update(rgb565Pixels).image
 }
@@ -25,39 +42,12 @@ data class PresentedFramebuffer(
  * invalidate Compose's GPU texture cache on Android — the viewport sizes correctly but stays black.
  */
 class FramebufferPresenter {
-    private val argbScratch = IntArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
     private var generation = 0
 
     fun update(rgb565Pixels: ShortArray): PresentedFramebuffer {
-        require(rgb565Pixels.size == GbaRuntimeBridge.FRAMEBUFFER_PIXELS) {
-            "expected ${GbaRuntimeBridge.FRAMEBUFFER_PIXELS} pixels, got ${rgb565Pixels.size}"
-        }
-        for (i in rgb565Pixels.indices) {
-            argbScratch[i] = rgb565ToArgb(rgb565Pixels[i].toInt() and 0xFFFF)
-        }
-        val bitmap = Bitmap.createBitmap(
-            GbaRuntimeBridge.SCREEN_WIDTH,
-            GbaRuntimeBridge.SCREEN_HEIGHT,
-            Bitmap.Config.ARGB_8888,
-        )
-        bitmap.setPixels(
-            argbScratch,
-            0,
-            GbaRuntimeBridge.SCREEN_WIDTH,
-            0,
-            0,
-            GbaRuntimeBridge.SCREEN_WIDTH,
-            GbaRuntimeBridge.SCREEN_HEIGHT,
-        )
+        val bitmap = Rgb565Framebuffer.upload(Rgb565Framebuffer.create(), rgb565Pixels)
         bitmap.prepareToDraw()
         generation += 1
         return PresentedFramebuffer(image = bitmap.asImageBitmap(), generation = generation)
-    }
-
-    private fun rgb565ToArgb(rgb565: Int): Int {
-        val r = ((rgb565 shr 11) and 0x1F) shl 3
-        val g = ((rgb565 shr 5) and 0x3F) shl 2
-        val b = (rgb565 and 0x1F) shl 3
-        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 }

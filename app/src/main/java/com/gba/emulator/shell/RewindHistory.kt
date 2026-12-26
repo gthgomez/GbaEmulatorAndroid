@@ -1,7 +1,10 @@
 package com.gba.emulator.shell
 
 /** A session-local timeline. Captures never touch persistent storage. */
-internal class RewindHistory(private val clockNs: () -> Long = System::nanoTime) {
+internal class RewindHistory(
+    private val clearNative: () -> Unit = {},
+    private val clockNs: () -> Long = System::nanoTime,
+) {
     private val entries = ArrayDeque<ByteArray>()
     private var bytes = 0
     private var frames = 0
@@ -9,7 +12,8 @@ internal class RewindHistory(private val clockNs: () -> Long = System::nanoTime)
         private set
     var warning: String? = null
         private set
-    val count: Int get() = entries.size
+    private var nativeCount = 0
+    val count: Int get() = nativeCount + entries.size
 
     fun configure(active: Boolean) {
         enabled = active
@@ -21,13 +25,33 @@ internal class RewindHistory(private val clockNs: () -> Long = System::nanoTime)
         frames = 0
         bytes = 0
         entries.clear()
+        if (nativeCount > 0) clearNative()
+        nativeCount = 0
     }
 
-    inline fun step(capture: () -> ByteArray) {
+    inline fun step(capture: () -> ByteArray) = timedStep { start ->
+        record(capture(), clockNs() - start)
+    }
+
+    // The engine owns both storage and eviction for shared-ROM snapshots.
+    inline fun stepNative(capture: () -> Int) = timedStep { start ->
+        val retained = capture()
+        check(retained in 1..12)
+        nativeCount = retained
+        if (clockNs() - start > MAX_CAPTURE_NS) disable(TOO_SLOW)
+    }
+
+    fun restoreNative(steps: Int, load: () -> Unit) {
+        require(steps in 1..nativeCount)
+        load()
+        nativeCount -= steps
+        frames = 0
+    }
+
+    private inline fun timedStep(capture: (Long) -> Unit) {
         if (!enabled || !due()) return
-        val start = clockNs()
         try {
-            record(capture(), clockNs() - start)
+            capture(clockNs())
         } catch (_: Exception) {
             disable("Could not capture a rewind point.")
         }
@@ -45,8 +69,8 @@ internal class RewindHistory(private val clockNs: () -> Long = System::nanoTime)
     }
 
     fun record(point: ByteArray, elapsedNs: Long) {
-        if (elapsedNs > 20_000_000L || point.size > LIMIT) {
-            disable("Capture too costly on this device. Rewind turned off.")
+        if (elapsedNs > MAX_CAPTURE_NS || point.size > LIMIT) {
+            disable(TOO_SLOW)
             return
         }
         while (bytes + point.size > LIMIT || entries.size >= 12) bytes -= entries.removeFirst().size
@@ -61,7 +85,9 @@ internal class RewindHistory(private val clockNs: () -> Long = System::nanoTime)
         frames = 0
     }
 
-    private companion object {
+    companion object {
+        const val MAX_CAPTURE_NS = 20_000_000L
+        const val TOO_SLOW = "Capture too costly on this device. Rewind turned off."
         const val LIMIT = 8 * 1024 * 1024
     }
 }

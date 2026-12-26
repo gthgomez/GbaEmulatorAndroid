@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -12,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.gba.emulator.shell.GbaRuntimeBridge
 import java.util.concurrent.ArrayBlockingQueue
+import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,25 +79,46 @@ class GameViewportSurfaceController {
     }
 
     suspend fun presentFrames() {
+        // Owned only by the presenter. Rotate the last posted buffer back
+        // into the producer pool when a new image replaces it.
+        val displayed = PostedPixels()
         for (frame in frames) {
+            var recycle = frame.pixels
             try {
                 if (frame.generation != gate.generation) {
                     frame.meter.skip()
                     continue
                 }
                 val binding = gate.binding
+                val integer = integerScale
+                val lcd = lcdFilter
                 val result = try {
                     if (binding == null) PresentResult.NoHolder
-                    else presentOnSurface(prepareBitmap(frame.pixels), frame.generation, binding)
+                    else {
+                        // Binding, size changes and timeline resets clear gate.presented.
+                        if (frame.input == null && gate.presented.value == frame.generation &&
+                            displayed.matches(frame.pixels, frame.meter, integer, lcd, System.nanoTime()) &&
+                            binding.holder.surface?.isValid == true) {
+                            frame.meter.reuse()
+                            continue
+                        }
+                        presentOnSurface(prepareBitmap(frame.pixels), frame.generation, binding, integer, lcd)
+                    }
                 } catch (_: IllegalStateException) {
                     PresentResult.LockFailed
                 } catch (_: IllegalArgumentException) {
                     PresentResult.LockFailed
                 }
-                frame.meter.record(result, System.nanoTime(), frame.input, lastLockCanvasNanos, lastPresentNanos)
-                if (result == PresentResult.Posted && binding != null) gate.post(binding, frame.generation)
+                val now = System.nanoTime()
+                frame.meter.record(result, now, frame.input, lastLockCanvasNanos, lastPresentNanos)
+                if (result == PresentResult.Posted && binding != null) {
+                    recycle = displayed.replace(frame.pixels, frame.meter, integer, lcd, now)
+                    gate.post(binding, frame.generation)
+                } else {
+                    displayed.invalidate()
+                }
             } finally {
-                free.add(frame.pixels)
+                free.add(recycle)
             }
         }
     }
@@ -104,16 +127,17 @@ class GameViewportSurfaceController {
         frames.cancel()
     }
 
-    private val bitmap = Bitmap.createBitmap(
-        GbaRuntimeBridge.SCREEN_WIDTH,
-        GbaRuntimeBridge.SCREEN_HEIGHT,
-        Bitmap.Config.RGB_565,
-    )
+    private val bitmap = Rgb565Framebuffer.create()
     private val paint = Paint().apply { isFilterBitmap = false }
-    private val lcdPaint = Paint().apply { color = 0x30000000 }
-    private val scanlines = FloatArray(GbaRuntimeBridge.SCREEN_HEIGHT * 4)
+    private val lcdPaint = Paint().apply {
+        color = 0x30000000
+        isAntiAlias = false
+        style = Paint.Style.FILL
+    }
+    private val scanlines = Path()
     private val srcRect = Rect(0, 0, GbaRuntimeBridge.SCREEN_WIDTH, GbaRuntimeBridge.SCREEN_HEIGHT)
     private val dstRect = Rect()
+    private val lcdBounds = Rect()
 
     /**
      * Wall time of the most recent [presentOnSurface] call in nanoseconds (lock + draw + post).
@@ -152,36 +176,41 @@ class GameViewportSurfaceController {
         )
     }
 
-    fun prepareBitmap(rgb565Pixels: ShortArray): Bitmap {
-        require(rgb565Pixels.size == GbaRuntimeBridge.FRAMEBUFFER_PIXELS) {
-            "expected ${GbaRuntimeBridge.FRAMEBUFFER_PIXELS} pixels, got ${rgb565Pixels.size}"
-        }
-        bitmap.copyPixelsFromBuffer(java.nio.ShortBuffer.wrap(rgb565Pixels))
-        return bitmap
-    }
+    fun prepareBitmap(rgb565Pixels: ShortArray): Bitmap =
+        Rgb565Framebuffer.upload(bitmap, rgb565Pixels)
 
     /** Same draw path for a locked Surface buffer and the offline Canvas probe.
      * Call on the presentation thread only. The paint and scratch coordinates are reused. */
-    internal fun drawFrame(canvas: Canvas, frameBitmap: Bitmap, viewWidth: Int, viewHeight: Int) {
-        val scale = viewportScale(viewWidth, viewHeight, integerScale)
-        val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).toInt()
-        val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).toInt()
+    internal fun drawFrame(
+        canvas: Canvas, frameBitmap: Bitmap, viewWidth: Int, viewHeight: Int,
+        integer: Boolean = integerScale, lcd: Boolean = lcdFilter,
+    ) {
+        if (viewWidth <= 0 || viewHeight <= 0) return
+        val scale = viewportScale(viewWidth, viewHeight, integer)
+        // Truncating can discard a full column even when the width sets the scale.
+        val drawnWidth = (GbaRuntimeBridge.SCREEN_WIDTH * scale).roundToInt().coerceIn(1, viewWidth)
+        val drawnHeight = (GbaRuntimeBridge.SCREEN_HEIGHT * scale).roundToInt().coerceIn(1, viewHeight)
         val left = (viewWidth - drawnWidth) / 2
         val top = (viewHeight - drawnHeight) / 2
         dstRect.set(left, top, left + drawnWidth, top + drawnHeight)
         // Clear letterboxes on every acquired buffer, including after resize.
         if (drawnWidth != viewWidth || drawnHeight != viewHeight) canvas.drawColor(Color.BLACK)
         canvas.drawBitmap(frameBitmap, srcRect, dstRect, paint)
-        if (lcdFilter && scale >= 2f) {
-            lcdPaint.strokeWidth = (scale * 0.25f).coerceAtLeast(1f)
-            repeat(GbaRuntimeBridge.SCREEN_HEIGHT) { row ->
-                val y = top + (row + 1) * scale - lcdPaint.strokeWidth / 2
-                scanlines[row * 4] = left.toFloat()
-                scanlines[row * 4 + 1] = y
-                scanlines[row * 4 + 2] = (left + drawnWidth).toFloat()
-                scanlines[row * 4 + 3] = y
+        if (lcd && scale >= 2f) {
+            if (lcdBounds != dstRect) {
+                lcdBounds.set(dstRect)
+                val lines = GbaRuntimeBridge.SCREEN_HEIGHT
+                val thickness = (drawnHeight / (4f * lines)).roundToInt().coerceAtLeast(1)
+                // Exact, integral bands include both end pixels even when the
+                // viewport touches the Canvas clip. Rebuild only after a resize.
+                scanlines.rewind()
+                repeat(lines) { row ->
+                    val bottom = top + lcdRowEnd(row, drawnHeight)
+                    scanlines.addRect(left.toFloat(), (bottom - thickness).toFloat(),
+                        dstRect.right.toFloat(), bottom.toFloat(), Path.Direction.CW)
+                }
             }
-            canvas.drawLines(scanlines, lcdPaint)
+            canvas.drawPath(scanlines, lcdPaint)
         }
     }
 
@@ -198,6 +227,8 @@ class GameViewportSurfaceController {
         frameBitmap: Bitmap,
         generation: Int,
         binding: PresentationGate.Binding<SurfaceHolder>,
+        integer: Boolean,
+        lcd: Boolean,
     ): PresentResult {
         lastPresentNanos = 0L
         lastLockCanvasNanos = 0L
@@ -216,14 +247,18 @@ class GameViewportSurfaceController {
         lastLockCanvasNanos = System.nanoTime() - lockStartNanos
         try {
             if (binding !== gate.binding || generation != gate.generation) {
+                // A successful lock has to be posted even if retired while
+                // waiting for it. Never expose the previous buffer contents.
+                canvas.drawColor(Color.BLACK)
                 return PresentResult.InvalidSurface
             }
             val viewWidth = holder.surfaceFrame.width()
             val viewHeight = holder.surfaceFrame.height()
             if (viewWidth <= 0 || viewHeight <= 0) {
+                canvas.drawColor(Color.BLACK)
                 return PresentResult.InvalidDimensions
             }
-            drawFrame(canvas, frameBitmap, viewWidth, viewHeight)
+            drawFrame(canvas, frameBitmap, viewWidth, viewHeight, integer, lcd)
         } finally {
             holder.unlockCanvasAndPost(canvas)
             lastPresentNanos = System.nanoTime() - presentStartNanos
@@ -251,6 +286,39 @@ fun GameViewportSurface(
     )
 }
 
+
+/** Only a successful Canvas post supplies a reference image. An exact
+ * comparison avoids collisions. Reuse never extends the refresh deadline. */
+internal class PostedPixels {
+    private var pixels = ShortArray(GbaRuntimeBridge.FRAMEBUFFER_PIXELS)
+    private var session: PresentationMeter? = null
+    private var lastPost = 0L
+    private var integer = false
+    private var lcd = false
+
+    fun matches(next: ShortArray, meter: PresentationMeter, scale: Boolean, filter: Boolean, now: Long) =
+        session === meter && now - lastPost in 0L until 25_000_000L &&
+            scale == integer && filter == lcd && pixels.contentEquals(next)
+
+    fun replace(next: ShortArray, meter: PresentationMeter, scale: Boolean, filter: Boolean, now: Long): ShortArray {
+        val recycle = pixels
+        pixels = next
+        session = meter
+        integer = scale
+        lcd = filter
+        lastPost = now
+        return recycle
+    }
+
+    fun invalidate() { session = null }
+}
+
+// Exclusive destination boundary using nearest-neighbour pixel centres.
+// Exact half-pixel ties belong to the following source row.
+internal fun lcdRowEnd(row: Int, drawnHeight: Int): Int {
+    val lines = GbaRuntimeBridge.SCREEN_HEIGHT
+    return ((row + 1) * drawnHeight + (lines - 1) / 2) / lines
+}
 
 internal fun viewportScale(width: Int, height: Int, integer: Boolean): Float {
     val fit = minOf(

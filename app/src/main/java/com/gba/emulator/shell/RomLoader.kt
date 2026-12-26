@@ -28,7 +28,7 @@ object RomLoader {
         val resolver = context.contentResolver
         return try {
             val displayName = queryDisplayName(resolver, uri) ?: uri.lastPathSegment ?: "rom.gba"
-            val declaredSize = querySize(resolver, uri)
+            val declaredSize = querySize(resolver, uri)?.takeIf { it >= 0L }
             if (declaredSize != null) {
                 if (declaredSize == 0L) {
                     return Result.failure(IOException(RomValidator.ValidationError.Empty.message))
@@ -45,7 +45,7 @@ object RomLoader {
                 }
             }
             resolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytesUpTo(MAX_ROM_BYTES)
+                val bytes = input.readBytesUpTo(MAX_ROM_BYTES, declaredSize)
                 if (bytes.isEmpty()) {
                     Result.failure(IOException(RomValidator.ValidationError.Empty.message))
                 } else {
@@ -73,10 +73,13 @@ object RomLoader {
         if (rom.size < HEADER_TITLE_OFFSET + HEADER_TITLE_LENGTH) {
             return "Unknown"
         }
-        val raw = rom.copyOfRange(HEADER_TITLE_OFFSET, HEADER_TITLE_OFFSET + HEADER_TITLE_LENGTH)
-        return raw.decodeToString()
-            .trim('\u0000', ' ')
-            .ifEmpty { "Unknown" }
+        return buildString {
+            for (i in HEADER_TITLE_OFFSET until HEADER_TITLE_OFFSET + HEADER_TITLE_LENGTH) {
+                val ch = rom[i].toInt()
+                if (ch == 0) break
+                append(if (ch in 32..126) ch.toChar() else '?')
+            }
+        }.trimEnd(' ').ifEmpty { "Unknown" }
     }
 
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
@@ -99,7 +102,24 @@ object RomLoader {
         return null
     }
 
-    private fun InputStream.readBytesUpTo(maxBytes: Int): ByteArray {
+    internal fun InputStream.readBytesUpTo(maxBytes: Int, declaredSize: Long? = null): ByteArray {
+        // Read a known size directly into the final array. A valid header alone
+        // cannot tell us that a cloud copy ended early or changed mid-read.
+        if (declaredSize != null && declaredSize >= 0) {
+            if (declaredSize > maxBytes) {
+                throw IOException(RomValidator.ValidationError.TooLarge(maxBytes / (1024 * 1024)).message)
+            }
+            val bytes = ByteArray(declaredSize.toInt())
+            var offset = 0
+            while (offset < bytes.size) {
+                val n = read(bytes, offset, bytes.size - offset)
+                if (n < 0) throw IOException("ROM ended early. Finish copying and try again.")
+                if (n == 0) throw IOException("ROM stream stopped making progress")
+                offset += n
+            }
+            if (read() != -1) throw IOException("ROM size changed. Finish copying and try again.")
+            return bytes
+        }
         val buffer = ByteArrayOutputStream()
         val chunk = ByteArray(8192)
         var total = 0
@@ -109,9 +129,8 @@ object RomLoader {
                 break
             }
             val read = read(chunk, 0, toRead)
-            if (read <= 0) {
-                break
-            }
+            if (read < 0) break
+            if (read == 0) throw IOException("ROM stream stopped making progress")
             total += read
             if (total > maxBytes) {
                 throw IOException(

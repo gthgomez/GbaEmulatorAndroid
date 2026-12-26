@@ -17,7 +17,8 @@ internal enum class LibraryFilter { All, Recent, Favorites }
 internal fun List<LibraryGame>.matching(query: String, filter: LibraryFilter): List<LibraryGame> {
     val term = query.trim()
     val games = filter { game ->
-        (game.name.contains(term, ignoreCase = true) || game.title.contains(term, ignoreCase = true)) &&
+        (game.name.contains(term, ignoreCase = true) || game.title.contains(term, ignoreCase = true) ||
+            (term.length >= 6 && game.id.startsWith(term, ignoreCase = true))) &&
             when (filter) {
                 LibraryFilter.All -> true
                 LibraryFilter.Recent -> game.lastPlayed > 0
@@ -25,7 +26,7 @@ internal fun List<LibraryGame>.matching(query: String, filter: LibraryFilter): L
             }
     }
     return if (filter == LibraryFilter.Recent) games.sortedByDescending { it.lastPlayed }
-    else games.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    else games.sortedWith(compareBy<LibraryGame, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.id })
 }
 
 internal fun requireMatchingGame(expected: String?, actual: String) {

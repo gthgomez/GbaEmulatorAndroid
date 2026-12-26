@@ -56,7 +56,10 @@ class EmulatorSession internal constructor(
     }
 
     private val engine by lazy { GbaRuntimeBridge.nativeEngineIdentity().substringBefore(' ') }
-    private val rewind = RewindHistory(rewindClockNs)
+    private val sharedRewind by lazy { GbaRuntimeBridge.nativeSupportsSharedRewind() }
+    private val rewind = RewindHistory({ GbaRuntimeBridge.nativeClearRewind(handle) }, rewindClockNs)
+
+    private fun canRewind(rom: RomLoader.LoadedRom) = sharedRewind || rom.sizeBytes <= MAX_REWIND_ROM
     // Keep the launch decision in the session. Dismissing a dialog or recreating
     // the activity cannot choose the cartridge on the player's behalf.
     private var atCartridgeStart = false
@@ -69,6 +72,10 @@ class EmulatorSession internal constructor(
     // working and never advertise a state we know cannot be restored.
     private fun supportsStates() = engine != "ed73298b81c80371c0d661fe11c18d987f66d20e" ||
         getCartridgeMetadata()?.saveType != CartridgeMetadata.SaveType.Flash128k
+
+    internal fun snapshotsAvailable(): Boolean = synchronized(lock) {
+        lastLoadedRom != null && supportsStates()
+    }
 
     private fun current(sha: String) = lastLoadedRom?.takeIf { it.sha256 == sha }
         ?: throw IOException("The active game changed. Select the intended game and try again.")
@@ -139,17 +146,24 @@ class EmulatorSession internal constructor(
                     }
                 }
             }
-        Timeline(previews, recovery, rom.sizeBytes <= MAX_REWIND_ROM, rewind.enabled, rewind.count, rewind.warning)
+        Timeline(previews, recovery, canRewind(rom), rewind.enabled, rewind.count, rewind.warning)
     }
 
     internal fun configureRewind(sha: String, active: Boolean) = synchronized(lock) {
-        require(current(sha).sizeBytes <= MAX_REWIND_ROM && supportsStates())
+        require(canRewind(current(sha)) && supportsStates())
         rewind.configure(active)
     }
 
     internal fun rewindFrames(sha: String, steps: Int) = synchronized(lock) {
         val rom = current(sha)
-        rewind.restore(steps) {
+        if (sharedRewind) {
+            rewind.restoreNative(steps) {
+                withRestoreBackup {
+                    check(GbaRuntimeBridge.nativeRestoreRewind(handle, steps)) { "Rewind rejected." }
+                    restored()
+                }
+            }
+        } else rewind.restore(steps) {
             val state = StateArchive.decode(it, StateSlot.Transfer, sha, engine, rom.bytes, null)
             val result = restoreState(state)
             check(result == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) { "Rewind rejected: $result" }
@@ -280,6 +294,17 @@ class EmulatorSession internal constructor(
         loadRomLocked(loaded, null)
     }
 
+    // An asynchronous cache read must never replace a game selected in the meantime.
+    // The cold-boot probe exercises cartridge saves, but does not own the player's
+    // automatic resume slot. Only normal, interactive opens participate in that slot.
+    internal fun loadDebugProbe(loaded: RomLoader.LoadedRom): Boolean = synchronized(lock) {
+        if (lastLoadedRom != null || romWithSaveError != null) return@synchronized false
+        if (loadRomLocked(loaded, null) != GbaRuntimeBridge.RuntimeStatus.Ok) return@synchronized false
+        checkpointReadable = false
+        checkpointGeneration = null
+        true
+    }
+
     internal fun recoverCartridge(expectedRomSha256: String, backup: ByteArray): RomLoader.LoadedRom = synchronized(lock) {
         val rom = romWithSaveError?.takeIf { it.sha256 == expectedRomSha256 }
             ?: throw IOException("Select the affected ROM again before restoring its cartridge backup")
@@ -300,7 +325,7 @@ class EmulatorSession internal constructor(
             null
         }
         val next = GbaRuntimeBridge.nativeCreate()
-        check(next != 0L) { "nativeCreate failed" }
+        if (next == 0L) throw IOException("Cannot allocate a new game session. Close other apps and retry.")
         return try {
             val status = GbaRuntimeBridge.loadGame(next, loaded.bytes)
             if (status != GbaRuntimeBridge.RuntimeStatus.Ok) return status
@@ -442,12 +467,24 @@ class EmulatorSession internal constructor(
 
     fun importCartridgeSaveFile(
         data: ByteArray, legacyRaw: Boolean, expectedRomSha256: String? = null,
+        confirmSmallEeprom: Boolean = false,
     ): GbaRuntimeBridge.PersistenceStatus =
         synchronized(lock) {
             expectedRomSha256?.let(::current)
             val rom = lastLoadedRom ?: return@synchronized GbaRuntimeBridge.PersistenceStatus.InvalidArgument
             val identity = saveIdentity(handle, rom) ?: return@synchronized GbaRuntimeBridge.PersistenceStatus.NoSaveConfigured
-            val payload = if (legacyRaw) data.also(identity::checkSize) else CartridgeSaveFile.decode(identity, data)
+            val payload = when {
+                !legacyRaw -> CartridgeSaveFile.decode(identity, data)
+                confirmSmallEeprom -> {
+                    if (expectedRomSha256 == null || failedFrame != null) {
+                        throw IOException("Reopen the selected game before importing a small EEPROM save.")
+                    }
+                    val current = GbaRuntimeBridge.exportCartridgeSave(handle)
+                        ?: throw IOException("Cannot verify current EEPROM contents.")
+                    identity.expandSmallEeprom(data, current, GbaRuntimeBridge.nativeSupportsNarrowEeprom())
+                }
+                else -> data.also(identity::checkSize)
+            }
             // Restart in a staged runtime. The old game's working RAM could
             // otherwise overwrite restored progress on the next guest save.
             if (loadRomLocked(rom, recovery = null, replacement = payload.copyOf()) == GbaRuntimeBridge.RuntimeStatus.Ok) {
@@ -483,25 +520,29 @@ class EmulatorSession internal constructor(
             if (closed.get() || handle == 0L) {
                 return GbaRuntimeBridge.SaveStateDecodeStatus.TooSmall
             }
-            flushCartridgeSaveLocked()
-            val rom = lastLoadedRom
-            val store = cartridgeSaves
-            if (rom != null && store != null) {
-                saveIdentity(handle, rom)?.let { identity ->
-                    val previous = GbaRuntimeBridge.exportCartridgeSave(handle)
-                        ?: throw IOException("Could not capture cartridge save before restoring state")
-                    store.retainPrevious(identity, previous)
-                }
-            }
-            appliedButtonMask = null
-            return GbaRuntimeBridge.loadSaveState(handle, stateBytes).also {
-                if (it == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) {
-                    failedFrame = null
-                    atCartridgeStart = false
-                    checkpointDue = true
+            return withRestoreBackup {
+                GbaRuntimeBridge.loadSaveState(handle, stateBytes).also {
+                    if (it == GbaRuntimeBridge.SaveStateDecodeStatus.Ok) restored()
                 }
             }
         }
+    }
+
+    private fun <T> withRestoreBackup(restore: () -> T): T {
+        flushCartridgeSaveLocked()
+        val rom = lastLoadedRom ?: return restore()
+        val store = cartridgeSaves ?: return restore()
+        val identity = saveIdentity(handle, rom) ?: return restore()
+        val previous = GbaRuntimeBridge.exportCartridgeSave(handle)
+            ?: throw IOException("Could not capture cartridge save before restoring state")
+        return store.withRestoreBackup(identity, previous, expectedOnDisk, restore)
+    }
+
+    private fun restored() {
+        appliedButtonMask = null
+        failedFrame = null
+        atCartridgeStart = false
+        checkpointDue = true
     }
 
     fun stepFrameAndCopy(
@@ -561,7 +602,10 @@ class EmulatorSession internal constructor(
             if (frame.hasFreshVideo) GbaRuntimeBridge.copyFramebuffer(handle, pixelsDest)
             val audioLength = if (frame.frameComplete) GbaRuntimeBridge.drainAudioBatch(handle, audioDest) else 0
             checkpointDue = frame.frameComplete
-            if (checkpointDue) rewind.step { archive(checkNotNull(lastLoadedRom), StateSlot.Transfer) }
+            if (checkpointDue && rewind.enabled) {
+                if (sharedRewind) rewind.stepNative { GbaRuntimeBridge.nativeCaptureRewind(handle) }
+                else rewind.step { archive(checkNotNull(lastLoadedRom), StateSlot.Transfer) }
+            }
             return GameplayStep(frame, audioLength)
         }
     }

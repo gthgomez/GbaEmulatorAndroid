@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameplayMeterTest {
+    @Test fun catchUpKeepsTheNewestPictureAndNeverSuppressesInputOrRebind() {
+        for (count in 1..8) {
+            val selected = (0 until count).filter { shouldPresentFrame(it, count, null, true) }
+            assertEquals(listOf(count - 1), selected)
+            for (index in 0 until count) {
+                assertTrue(shouldPresentFrame(index, count, 0L, true))
+                assertTrue(shouldPresentFrame(index, count, null, false))
+            }
+        }
+    }
+
     @Test fun blockedConsumerIsIndependentFromGuestProgress() {
         val meter = GameplayMeter(0)
         val step = EmulationFramePacer.GBA_FRAME_NS

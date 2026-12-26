@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location("probe", Path(__file__).with_name("check-emulator-process-save.py"))
@@ -12,6 +13,23 @@ spec.loader.exec_module(probe)
 
 
 class ProcessRecoveryTest(unittest.TestCase):
+    def test_stop_requires_observed_exit_without_restart(self):
+        def response(code, data=b"", error=b""):
+            return SimpleNamespace(returncode=code, stdout=data, stderr=error)
+
+        alive = response(0, b"512\n")
+        gone = response(1)
+        with patch.object(probe.time, "sleep"):
+            for sequence in ([gone], [alive, alive, gone]):
+                shell = Mock(side_effect=sequence)
+                probe.wait_for_stop(shell, "512")
+                self.assertEqual(len(sequence), shell.call_count)
+                shell.assert_called_with("pidof", probe.PACKAGE, check=False)
+            for invalid in (alive, response(0, b"513"), response(0, b"512 513"),
+                            response(0), response(127), response(1, error=b"offline")):
+                with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                    probe.wait_for_stop(Mock(return_value=invalid), "512", timeout=0)
+
     def check(self, records):
         def shell(*args):
             self.assertEqual(("run-as", probe.PACKAGE), args[:2])

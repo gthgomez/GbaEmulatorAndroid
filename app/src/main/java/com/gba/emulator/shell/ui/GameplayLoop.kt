@@ -96,9 +96,7 @@ internal class GameplayLoop(
                     lastControls = current
                 }
                 val wantAudio = !maximum && current.audioMode != AudioPlaybackMode.Mute
-                if (!output.update(wantAudio, now)) {
-                    Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
-                }
+                if (!wantAudio) output.update(false, now)
 
                 val count = speed.stepsForWallSlots(wake.slotsDue)
                 val honored = if (maximum) 1 else minOf(wake.slotsDue,
@@ -114,10 +112,18 @@ internal class GameplayLoop(
                     val stepMillis = (stepped - stepStarted) / 1_000_000.0
                     guestCycles += frame.schedulerCyclesDelta
                     if (!frame.frameComplete) return frame
+                    // The native step is synchronous. Pause may have cancelled us
+                    // while it ran. Don't start a new stream or post that picture.
+                    if (!currentCoroutineContext().isActive) return null
                     completed++
                     meter.complete(stepped, stepped - stepStarted)
                     val silentFrames = silence.advance(frame.schedulerCyclesDelta)
                     if (wantAudio) {
+                        // A cold first step can outlast the pre-roll. Open only once
+                        // the first batch is ready, including when unmuting a stream.
+                        if (index == 0 && !output.update(true, stepped)) {
+                            Log.w(LOG_TAG, "audio stream unavailable; retrying in gameplay")
+                        }
                         if (result.audioBatchSize > 0) audio.enqueueBatch(pcm, result.audioBatchSize)
                         else if (frame.audioUnderruns == 0) {
                             // Master-off and forced blank are legitimate silence. Keep device time moving.
@@ -125,7 +131,16 @@ internal class GameplayLoop(
                         }
                     }
                     if (frame.hasFreshVideo) {
-                        viewport.submit(generation, video, meter.presentation, keypad.sampledTransitionNanos)
+                        // A catch-up batch already owes a newer picture. Avoid
+                        // competing with emulation for CPU on intermediate frames.
+                        // Keep the first picture after a rebind and every input edge.
+                        val edge = keypad.sampledTransitionNanos
+                        if (shouldPresentFrame(index, count, edge,
+                                viewport.lastPresentedGeneration.value == generation)) {
+                            viewport.submit(generation, video, meter.presentation, edge)
+                        } else {
+                            meter.presentation.skip()
+                        }
                         fresh++
                     }
 
@@ -149,6 +164,8 @@ internal class GameplayLoop(
                         val present = meter.presentation.snapshot(System.nanoTime())
                         val sound = audio.metrics
                         Log.i(LOG_TAG, "gameplay completed=$completed fresh=$fresh posted=${present.posted} " +
+                            "reused=${present.reused} skipped=${present.skipped} " +
+                            "lockP95us=${present.lock.p95} drawAndPostP95us=${present.draw.p95} " +
                             "unavailable=${present.unavailable} canvasFailed=${present.failed} " +
                             "guestCycles=$guestCycles wallNanos=${System.nanoTime() - started} " +
                             "discardedWallNanos=$discardedNanos audio=$sound unavailableAudioFrames=${audio.framesWithoutStream}")
@@ -185,6 +202,9 @@ internal class GameplayLoop(
         const val LOG_TAG = "FlowframeEmu"
     }
 }
+
+internal fun shouldPresentFrame(index: Int, count: Int, input: Long?, hasPicture: Boolean): Boolean =
+    index == count - 1 || input != null || !hasPicture
 
 /** Convert nominal guest cycles into silent stereo frames without rounding up every video frame. */
 internal class SilentFrameClock {

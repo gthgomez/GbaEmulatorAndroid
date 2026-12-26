@@ -53,9 +53,11 @@ class GameplayDocumentTest {
         var rotated = false
         try {
             // Give every run a distinct save identity without changing the guest or its header.
-            valid = createDownload(validName, bitmapRom().apply {
+            val taggedRom = bitmapRom().apply {
                 fileTag.toByteArray().copyInto(this, size - fileTag.length)
-            })
+            }
+            val editionId = SaveRepository.sha256Hex(taggedRom).take(8)
+            valid = createDownload(validName, taggedRom)
             verifyOverwriteDismissal(launchApp(), instrumentation)
             chooseDocument(invalidName)
             val invalidMessage = context.getString(R.string.status_rom_load_failed, RomValidator.ValidationError.TooSmall.message)
@@ -208,7 +210,7 @@ class GameplayDocumentTest {
             // New Activity and ViewModel in this instrumentation process, not a process kill.
             instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-            click("Continue most recent game") { it.text?.toString() == "Continue · video-$fileTag" }
+            click("Continue most recent game") { it.text?.toString() == "Continue · $editionId · video-$fileTag" }
             requireNode("automatic checkpoint") { it.text?.toString() == "Resume checkpoint?" }
             assertTrue("Back did not reach the checkpoint prompt",
                 automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))

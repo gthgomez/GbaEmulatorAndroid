@@ -41,7 +41,12 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
       trim_events.fetch_add(1, std::memory_order_relaxed);
       trimmed_frames.fetch_add(static_cast<std::uint32_t>(read.discarded), std::memory_order_relaxed);
     }
-    dropouts.fill_missing(out, read.frames, frames);
+    dropouts.finish_callback(out, read.frames, frames, read.prefix);
+    if (startup.observe(out, frames)) {
+      first_signal_callback_ns.store(static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(started - start_time).count()),
+          std::memory_order_relaxed);
+    }
     // Only this stream's callback writes these counters. Never lock or log on this thread.
     const auto ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - started).count());
@@ -65,6 +70,9 @@ class GbaApuStreamCallback : public oboe::AudioStreamDataCallback,
   std::atomic<std::uint64_t> callback_count{0};
   std::atomic<std::uint64_t> max_callback_ns{0};
   StereoDropouts dropouts;
+  StereoStartup startup;
+  std::chrono::steady_clock::time_point start_time;
+  std::atomic<std::uint64_t> first_signal_callback_ns{0};
   std::atomic<std::uint32_t> trim_events{0};
   std::atomic<std::uint32_t> trimmed_frames{0};
   std::atomic<float> playback_rate{1.0f};
@@ -80,6 +88,7 @@ struct GbaApuAudioOutput::StreamHolderImpl {
   Owner owner = 0;
   std::uint64_t overflow_events = 0;
   std::uint64_t dropped_frames = 0;
+  std::int64_t first_enqueue_ns = -1;
 };
 
 GbaApuAudioOutput::GbaApuAudioOutput() = default;
@@ -140,6 +149,7 @@ bool GbaApuAudioOutput::start(Owner owner, bool steady_music, float playback_rat
     return false;
   }
 
+  holder->callback->start_time = std::chrono::steady_clock::now();
   const oboe::Result start_result = holder->stream->requestStart();
   if (start_result != oboe::Result::OK) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "requestStart failed: %s",
@@ -179,6 +189,16 @@ void GbaApuAudioOutput::stop_locked() {
                       "overflow_dropped_frames=%llu trimmed_frames=%u underrun_callbacks=%u",
                       disconnected, remaining, static_cast<unsigned long long>(holder_->dropped_frames),
                       trimmed, underruns);
+  // Output timeline and wall time differ when the device pulls in bursts.
+  // Game-authored silence is included. Neither measure is speaker latency.
+  const auto& callback = *holder_->callback;
+  __android_log_print(ANDROID_LOG_DEBUG, kTag,
+                      "audio startup: first_enqueue_ns=%lld leading_silent_frames=%llu "
+                      "first_signal_callback_ns=%llu signal_seen=%d",
+                      static_cast<long long>(holder_->first_enqueue_ns),
+                      static_cast<unsigned long long>(callback.startup.silent_frames.load()),
+                      static_cast<unsigned long long>(callback.first_signal_callback_ns.load()),
+                      static_cast<int>(callback.startup.signal_seen.load()));
   holder_.reset();
 }
 
@@ -190,6 +210,10 @@ bool GbaApuAudioOutput::enqueue_interleaved_pcm16(Owner owner, const std::int16_
     return false;
   }
   const auto accepted = holder_->callback->ring.enqueue(samples, frame_count);
+  if (accepted && holder_->first_enqueue_ns < 0) {
+    holder_->first_enqueue_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - holder_->callback->start_time).count();
+  }
   if (accepted < frame_count) {
     ++holder_->overflow_events;
     holder_->dropped_frames += frame_count - accepted;

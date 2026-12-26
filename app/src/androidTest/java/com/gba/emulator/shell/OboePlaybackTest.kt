@@ -43,6 +43,19 @@ class OboePlaybackTest {
             assertEquals(1L, drained.overflowEvents)
             assertEquals(17L, drained.droppedFrames)
             assertEquals(0L, first.framesWithoutStream)
+            // Pass silent data through each real callback path without opening
+            // replacement streams or sending an audible signal to the device.
+            first.setSteadyMusicEnabled(false)
+            for (rate in listOf(2, 3, 4, 1)) {
+                first.setPlaybackRateMultiplier(rate.toFloat())
+                val before = checkNotNull(first.metrics)
+                first.enqueueBatch(ShortArray(512 * rate * ApuAudioEngine.CHANNEL_COUNT))
+                val after = awaitMetrics(first, "drain at ${rate}x") {
+                    it.callbackCount > before.callbackCount && it.queuedFrames == 0L
+                }
+                assertEquals(drained.stream, after.stream)
+                assertEquals(drained.droppedFrames, after.droppedFrames)
+            }
             first.stop()
             assertNull(first.metrics)
             first.enqueueBatch(shortArrayOf(0, 0))
