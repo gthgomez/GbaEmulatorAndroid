@@ -70,6 +70,12 @@ android {
             applicationIdSuffix = if (isolatedPreview) ".debug.preview" else ".debug"
             versionNameSuffix = if (isolatedPreview) "-debug-preview" else "-debug"
         }
+        create("lab") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-lab"
+            matchingFallbacks += "debug"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

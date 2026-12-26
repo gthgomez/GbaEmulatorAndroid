@@ -12,6 +12,8 @@ Load caller-provided ROM data through Android’s system picker, play in the Sur
 | Game view | SurfaceView viewport, controls, and speed selection |
 | Audio and saves | Oboe output and core-backed persistence; device verification required |
 
+For automated startup and audio diagnostics, see the [Android Lab playback reproducer](docs/android-lab.md). It uses a separate test installation and generates its own pulse signal.
+
 **Demo status:** runtime screenshots and video are pending. The README showcase pass
 on 2026-10-30 inspected source at [`93692882a7b8`](https://github.com/gthgomez/GbaEmulatorAndroid/tree/93692882a7b869fbfabb51e051ff7e51111677a8);
 this cloud environment has no Android SDK, emulator, or attached Android device.

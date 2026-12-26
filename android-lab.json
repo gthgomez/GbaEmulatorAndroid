@@ -1,0 +1,17 @@
+{
+  "suites": {
+    "playback": {
+      "prebuilt": true,
+      "variant": "lab",
+      "timeout": 420,
+      "workflow": "tools/lab-playback.json"
+    },
+    "phone-playback": {
+      "prebuilt": true,
+      "variant": "lab",
+      "timeout": 150,
+      "requires": ["native_arm64"],
+      "workflow": "tools/lab-playback.json"
+    }
+  }
+}

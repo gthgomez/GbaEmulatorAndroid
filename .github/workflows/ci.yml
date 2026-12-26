@@ -125,7 +125,7 @@ jobs:
         env:
           GBA_EMULATOR_ROOT: ${{ steps.core.outputs.path || steps.core-dev.outputs.path }}
           GBA_CORE_OVERRIDE: ${{ matrix.qualification == 'development' && steps.core-dev.outputs.path || '' }}
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleLab :app:testDebugUnitTest
 
       - name: Replay frame timing, audio and rewind with the matching host bridge
         env:

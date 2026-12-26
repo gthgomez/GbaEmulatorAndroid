@@ -31,17 +31,7 @@ class NativeRuntimeTest {
 
     private fun verifyGuestSound() = GbaRuntimeBridge.withHandle { handle ->
         // Only guest instructions program this pulse. No demo channel or Direct Sound.
-        val bytes = SyntheticRom.buildPersistenceTestRom()
-        val program = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        program.putInt(0xe3a00301u.toInt()) // mov r0, #0x04000000
-        val writes = listOf(0x84 to 0x80, 0x80 to 0x0177, 0x82 to 2, 0x62 to 0xf080, 0x64 to 0x86e9)
-        writes.forEachIndexed { index, (offset, value) ->
-            val address = 0x60 + index * 4
-            program.putInt(address, value)
-            program.putInt(0xe59f1000u.toInt() or (address - program.position() - 8)) // ldr r1, literal
-            program.putInt(0xe1c010b0u.toInt() or ((offset and 0xf0) shl 4) or (offset and 15)) // strh
-        }
-        program.putInt(0xe1a00000u.toInt()).putInt(0xeafffffdu.toInt())
+        val bytes = SyntheticRom.buildPulseTestRom()
         assertEquals(GbaRuntimeBridge.RuntimeStatus.Ok, GbaRuntimeBridge.loadRom(handle, bytes))
         fun sound(): ShortArray {
             val frame = GbaRuntimeBridge.stepFrame(handle, 2_000_000)

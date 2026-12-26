@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {"op": "assert_metric", "name": "cached_at_launch", "max": 0, "timeout": 25},
+    {"op": "assert_metric", "name": "staged", "min": 1, "timeout": 15},
+    {"op": "assert_metric", "name": "play", "max": 0},
+    {"op": "relaunch"},
+    {"op": "assert_metric", "name": "cached_at_launch", "min": 1, "timeout": 25},
+    {"op": "assert_metric", "name": "play", "min": 1, "timeout": 15},
+    {"op": "assert_metric", "name": "posts", "min": 1, "timeout": 15},
+    {"op": "assert_metric", "name": "callbacks", "min": 1, "timeout": 15},
+    {"op": "assert_metric", "name": "elapsed_ms", "min": 15000, "timeout": 30},
+    {"op": "assert_progress", "names": ["frames", "posts", "callbacks"], "timeout": 10}
+  ]
+}
